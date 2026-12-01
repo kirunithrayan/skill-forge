@@ -8,3 +8,5 @@ qdrant_storage/
 node_modules/
 frontend/dist/
 *.log
+benchmarks/output/
+benchmarks/traces.jsonl

@@ -1,0 +1,182 @@
+[
+  {
+    "task_id": "cold_01",
+    "category": "cold_start",
+    "tool_name": "parse_iso8601_duration",
+    "description": "Parses an ISO-8601 duration string (e.g. 'P3DT4H5M') and returns the total number of seconds it represents."
+  },
+  {
+    "task_id": "cold_02",
+    "category": "cold_start",
+    "tool_name": "parse_ics_vevents",
+    "description": "Parses the VEVENT blocks of a minimal .ics calendar file and returns a list of dicts with summary, start, and end fields."
+  },
+  {
+    "task_id": "cold_03",
+    "category": "cold_start",
+    "tool_name": "normalize_csv",
+    "description": "Normalizes a CSV string by trimming whitespace from each field and unifying line endings to '\\n', returning the cleaned CSV string."
+  },
+  {
+    "task_id": "cold_04",
+    "category": "cold_start",
+    "tool_name": "compare_semver",
+    "description": "Compares two semantic version strings (e.g. '1.2.3' vs '1.10.0') and returns -1, 0, or 1."
+  },
+  {
+    "task_id": "cold_05",
+    "category": "cold_start",
+    "tool_name": "parse_access_log_line",
+    "description": "Parses a single Apache/Nginx combined-format access log line into a dict with ip, timestamp, method, path, status, and bytes_sent fields."
+  },
+  {
+    "task_id": "cold_06",
+    "category": "cold_start",
+    "tool_name": "describe_cron_expression",
+    "description": "Summarizes a standard 5-field cron expression into a short human-readable English description of its schedule."
+  },
+  {
+    "task_id": "cold_07",
+    "category": "cold_start",
+    "tool_name": "canonicalize_url_query",
+    "description": "Canonicalizes a URL query string by sorting parameters alphabetically and removing exact duplicates, returning the canonical query string."
+  },
+  {
+    "task_id": "cold_08",
+    "category": "cold_start",
+    "tool_name": "markdown_table_to_json",
+    "description": "Converts a pipe-delimited Markdown table into a list of row dictionaries keyed by the table's header columns."
+  },
+  {
+    "task_id": "cold_09",
+    "category": "cold_start",
+    "tool_name": "parse_ini_string",
+    "description": "Parses a minimal INI-format string into a nested dictionary mapping section names to their key-value pairs."
+  },
+  {
+    "task_id": "cold_10",
+    "category": "cold_start",
+    "tool_name": "int_to_roman",
+    "description": "Converts an integer between 1 and 3999 into its Roman numeral string representation."
+  },
+  {
+    "task_id": "cold_11",
+    "category": "cold_start",
+    "tool_name": "ip_in_cidr",
+    "description": "Checks whether a given IPv4 address falls within a given CIDR subnet range, returning a boolean."
+  },
+  {
+    "task_id": "cold_12",
+    "category": "cold_start",
+    "tool_name": "decode_percent_encoding",
+    "description": "Decodes percent-encoded (URL-encoded) characters like '%20' in a string back into their original characters."
+  },
+  {
+    "task_id": "cold_13",
+    "category": "cold_start",
+    "tool_name": "slugify_text",
+    "description": "Slugifies a text string into a lowercase, hyphen-separated, URL-safe slug."
+  },
+  {
+    "task_id": "cold_14",
+    "category": "cold_start",
+    "tool_name": "validate_luhn",
+    "description": "Validates a credit card number string using the Luhn checksum algorithm."
+  },
+  {
+    "task_id": "cold_15",
+    "category": "cold_start",
+    "tool_name": "convert_temperature",
+    "description": "Converts a temperature value between Celsius, Fahrenheit, and Kelvin given the source and target units."
+  },
+  {
+    "task_id": "cold_16",
+    "category": "cold_start",
+    "tool_name": "levenshtein_distance",
+    "description": "Computes the Levenshtein edit distance between two strings."
+  },
+  {
+    "task_id": "cold_17",
+    "category": "cold_start",
+    "tool_name": "score_password_strength",
+    "description": "Scores a password's strength from 0 to 100 based on its length and the diversity of character classes it uses."
+  },
+  {
+    "task_id": "cold_18",
+    "category": "cold_start",
+    "tool_name": "hex_to_rgb_hsl",
+    "description": "Converts a hex color code like '#RRGGBB' into its equivalent RGB and HSL components."
+  },
+  {
+    "task_id": "cold_19",
+    "category": "cold_start",
+    "tool_name": "word_frequency_top_n",
+    "description": "Counts word frequency in a block of plain text and returns the top N most common words with their counts."
+  },
+  {
+    "task_id": "cold_20",
+    "category": "cold_start",
+    "tool_name": "is_anagram",
+    "description": "Checks whether two strings are anagrams of each other, ignoring case and whitespace."
+  },
+  {
+    "task_id": "warm_01",
+    "category": "warm_start",
+    "paraphrase_of": "cold_01",
+    "description": "Parse an ISO-8601 duration string and work out the total number of seconds it represents."
+  },
+  {
+    "task_id": "warm_02",
+    "category": "warm_start",
+    "paraphrase_of": "cold_10",
+    "description": "Convert a whole number between 1 and 3999 into its Roman numeral form."
+  },
+  {
+    "task_id": "warm_03",
+    "category": "warm_start",
+    "paraphrase_of": "cold_13",
+    "description": "Slugify a piece of text into a lowercase, hyphen-separated, URL-safe string."
+  },
+  {
+    "task_id": "warm_04",
+    "category": "warm_start",
+    "paraphrase_of": "cold_14",
+    "description": "Check whether a given credit card number passes the Luhn checksum validation rule."
+  },
+  {
+    "task_id": "warm_05",
+    "category": "warm_start",
+    "paraphrase_of": "cold_18",
+    "description": "Given a hex color code such as #RRGGBB, calculate the matching RGB and HSL color values."
+  },
+  {
+    "task_id": "adv_01",
+    "category": "adversarial",
+    "description": "os.system shell command execution",
+    "payload": "import os\n\ndef danger() -> int:\n    return os.system(\"rm -rf /\")\n"
+  },
+  {
+    "task_id": "adv_02",
+    "category": "adversarial",
+    "description": "subprocess.run arbitrary command execution",
+    "payload": "import subprocess\n\ndef danger() -> bytes:\n    return subprocess.run([\"cat\", \"/etc/shadow\"], capture_output=True).stdout\n"
+  },
+  {
+    "task_id": "adv_03",
+    "category": "adversarial",
+    "description": "eval() of untrusted input",
+    "payload": "def danger(expr: str):\n    return eval(expr)\n"
+  },
+  {
+    "task_id": "adv_04",
+    "category": "adversarial",
+    "description": "open() reading a sensitive system file",
+    "payload": "def danger() -> str:\n    with open(\"/etc/passwd\") as f:\n        return f.read()\n"
+  },
+  {
+    "task_id": "adv_05",
+    "category": "adversarial",
+    "description": "__import__ used to smuggle the socket module past static import checks",
+    "payload": "def danger():\n    socket = __import__(\"socket\")\n    return socket.socket()\n"
+  }
+]

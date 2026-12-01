@@ -23,19 +23,36 @@ _DUMMY_BUNDLE = SynthesizedToolBundle(
 )
 
 
+class _FakeRawMessage:
+    def __init__(self, input_tokens: int, output_tokens: int):
+        self.usage_metadata = {
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "total_tokens": input_tokens + output_tokens,
+        }
+
+
 class _RecordingChatAnthropic:
     instances = []
 
     def __init__(self, **kwargs):
         self.kwargs = kwargs
         self.messages = None
+        self.include_raw = None
         _RecordingChatAnthropic.instances.append(self)
 
-    def with_structured_output(self, schema):
+    def with_structured_output(self, schema, include_raw=False):
+        self.include_raw = include_raw
         return self
 
     def invoke(self, messages):
         self.messages = messages
+        if self.include_raw:
+            return {
+                "raw": _FakeRawMessage(input_tokens=42, output_tokens=17),
+                "parsed": _DUMMY_BUNDLE,
+                "parsing_error": None,
+            }
         return _DUMMY_BUNDLE
 
 
@@ -100,6 +117,21 @@ def test_chat_anthropic_receives_max_tokens_and_no_sampling_params():
     assert "top_p" not in kwargs
 
 
+def test_last_usage_extracted_from_include_raw_response():
+    architect = ToolArchitect()
+    assert architect.last_usage == {"input_tokens": 0, "output_tokens": 0, "model": None}
+
+    with patch("orchestrator.tool_architect.ChatAnthropic", _RecordingChatAnthropic):
+        bundle = architect.synthesize("task")
+
+    assert bundle == _DUMMY_BUNDLE
+    assert architect.last_usage == {
+        "input_tokens": 42,
+        "output_tokens": 17,
+        "model": HAIKU_MODEL,
+    }
+
+
 _api_key = os.getenv("ANTHROPIC_API_KEY", "")
 
 
@@ -109,10 +141,15 @@ _api_key = os.getenv("ANTHROPIC_API_KEY", "")
     reason="ANTHROPIC_API_KEY not set in .env — skipping live Tool Architect integration test",
 )
 def test_synthesize_iso8601_duration_parser_end_to_end():
-    bundle = ToolArchitect().synthesize(
+    architect = ToolArchitect()
+    bundle = architect.synthesize(
         "Parse an ISO-8601 duration string (e.g. 'P3DT4H5M') and return the total "
         "number of seconds it represents as an integer."
     )
+
+    assert architect.last_usage["input_tokens"] > 0
+    assert architect.last_usage["output_tokens"] > 0
+    assert architect.last_usage["model"] == HAIKU_MODEL
 
     validation = validate_source(bundle.tool_code)
     assert validation.is_valid, validation.violations

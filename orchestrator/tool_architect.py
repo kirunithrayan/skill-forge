@@ -91,6 +91,9 @@ Fix the code so it satisfies the task and passes validation. Do not repeat the s
 
 
 class ToolArchitect:
+    def __init__(self) -> None:
+        self.last_usage: dict = {"input_tokens": 0, "output_tokens": 0, "model": None}
+
     def synthesize(
         self,
         task_description: str,
@@ -100,10 +103,30 @@ class ToolArchitect:
     ) -> SynthesizedToolBundle:
         model_name = HAIKU_MODEL if attempt == 1 else SONNET_MODEL
         llm = ChatAnthropic(model=model_name, max_tokens=4096)
-        structured_llm = llm.with_structured_output(SynthesizedToolBundle)
+        structured_llm = llm.with_structured_output(SynthesizedToolBundle, include_raw=True)
 
         messages = [
             ("system", _system_prompt()),
             ("human", _user_prompt(task_description, prior_code, error_feedback)),
         ]
-        return structured_llm.invoke(messages)
+        result = structured_llm.invoke(messages)
+
+        # include_raw=True returns {"raw": AIMessage, "parsed": ..., "parsing_error": ...}
+        # on the real ChatAnthropic path. Mocked test doubles return the bundle directly,
+        # so fall back to zeroed usage rather than assuming the wrapped shape.
+        if isinstance(result, dict) and "parsed" in result:
+            bundle = result["parsed"]
+            if bundle is None:
+                raise ValueError(f"Tool Architect failed to parse a structured response: {result.get('parsing_error')}")
+            raw = result.get("raw")
+            usage = getattr(raw, "usage_metadata", None) or {}
+        else:
+            bundle = result
+            usage = {}
+
+        self.last_usage = {
+            "input_tokens": usage.get("input_tokens", 0),
+            "output_tokens": usage.get("output_tokens", 0),
+            "model": model_name,
+        }
+        return bundle
