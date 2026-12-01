@@ -8,8 +8,14 @@ singleton so multiple SkillRegistry instances share one loaded model.
 """
 
 import itertools
+import os
 from pathlib import Path
 from typing import Literal
+
+# Must be set before fastembed (and the onnxruntime it loads) initializes
+# its thread pools, so this import has to come after these two lines.
+os.environ.setdefault("OMP_NUM_THREADS", "2")
+os.environ.setdefault("ORT_NUM_THREADS", "2")
 
 from fastembed import TextEmbedding
 from pydantic import BaseModel
@@ -33,7 +39,7 @@ _embedder_singleton: TextEmbedding | None = None
 def _get_embedder() -> TextEmbedding:
     global _embedder_singleton
     if _embedder_singleton is None:
-        _embedder_singleton = TextEmbedding(model_name=EMBEDDING_MODEL)
+        _embedder_singleton = TextEmbedding(model_name=EMBEDDING_MODEL, threads=2)
     return _embedder_singleton
 
 
