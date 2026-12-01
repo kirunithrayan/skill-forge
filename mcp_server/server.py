@@ -79,6 +79,9 @@ class SkillForgeMCPServer:
         del self._loaded[tool_name]
         return True
 
+    def is_live(self, tool_name: str) -> bool:
+        return tool_name in self._loaded
+
     def sync_from_registry(self, approved_only: bool = False) -> list[str]:
         loaded = []
         for record in self.registry.list_skills():

@@ -1,0 +1,56 @@
+:root {
+  --bg: #0f1115;
+  --panel: #171a21;
+  --panel-border: #2a2e38;
+  --text: #e4e7ec;
+  --text-dim: #9aa3b2;
+  --accent: #5b8def;
+  --accent-bg: rgba(91, 141, 239, 0.14);
+  --success: #3ecf8e;
+  --success-bg: rgba(62, 207, 142, 0.14);
+  --warning: #f5a623;
+  --warning-bg: rgba(245, 166, 35, 0.14);
+  --danger: #ef5a5a;
+  --danger-bg: rgba(239, 90, 90, 0.14);
+  --sans: system-ui, 'Segoe UI', Roboto, sans-serif;
+  --mono: ui-monospace, 'SF Mono', Consolas, monospace;
+
+  color-scheme: dark;
+  font-family: var(--sans);
+  font-size: 15px;
+  line-height: 1.5;
+  color: var(--text);
+  background: var(--bg);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+}
+
+h1,
+h2 {
+  font-weight: 600;
+  color: var(--text);
+}
+
+button {
+  font-family: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+input {
+  font-family: inherit;
+  font-size: 14px;
+}
+
+code,
+pre {
+  font-family: var(--mono);
+}
