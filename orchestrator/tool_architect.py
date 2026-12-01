@@ -1,0 +1,109 @@
+"""Tool Architect: LLM-driven synthesis of typed MCP tools and fuzz tests.
+
+Generates a self-contained Python tool module plus a pytest/Hypothesis fuzz
+test suite from a natural-language task description. Uses Claude Haiku on
+the first attempt and escalates to Claude Sonnet on retries, feeding back
+the prior attempt's exact AST violations or sandbox traceback so the model
+can fix the specific failure rather than guessing.
+"""
+
+from dotenv import load_dotenv
+from langchain_anthropic import ChatAnthropic
+from pydantic import BaseModel, Field
+
+from security_gate.ast_validator import ALLOWED_IMPORTS, BLOCKED_NAMES
+
+load_dotenv()
+
+HAIKU_MODEL = "claude-haiku-4-5"
+SONNET_MODEL = "claude-sonnet-5"
+
+
+class SynthesizedToolBundle(BaseModel):
+    tool_name: str = Field(
+        description="A valid snake_case Python identifier matching the main function's name."
+    )
+    description: str = Field(
+        description="A concise single-sentence capability summary, used for Qdrant vector indexing."
+    )
+    tool_code: str = Field(
+        description=(
+            "A self-contained Python module defining the typed function, optional Pydantic v2 "
+            "helper models, and a clear docstring. A plain Python callable only — no @mcp.tool() "
+            "decorator and no module-level server code, so pytest can call it directly and "
+            "FastMCP can wrap it dynamically later."
+        )
+    )
+    test_code: str = Field(
+        description=(
+            "A pytest suite importing the target function (and any models) from `synthesized_tool`, "
+            "containing standard edge-case unit tests plus at least one @given(...) Hypothesis "
+            "property test decorated with @settings(max_examples=25, deadline=None)."
+        )
+    )
+
+
+def _system_prompt() -> str:
+    allowed = ", ".join(sorted(ALLOWED_IMPORTS))
+    forbidden = ", ".join(sorted(BLOCKED_NAMES))
+    return f"""You are the Tool Architect for Skill Forge, a self-evolving MCP tool synthesis system.
+
+Given a natural-language task description, generate a SynthesizedToolBundle:
+
+1. tool_code: a self-contained Python module with a single typed function implementing the
+   task, optionally using Pydantic v2 models for structured input/output, with a docstring.
+   Do NOT include @mcp.tool() decorators, server setup, or module-level execution code — this
+   file is imported directly by pytest and later wrapped by FastMCP.
+2. test_code: a pytest suite importing the function (and any models) from `synthesized_tool`,
+   with edge-case unit tests, and at least one Hypothesis property test decorated with
+   @given(...) and @settings(max_examples=25, deadline=None).
+
+Hard constraints on both tool_code and test_code:
+- Only import from this exact allowlist: {allowed}
+- Never call or reference: {forbidden}
+- No local file I/O (no open(), no reading/writing files) and no other unsafe system access.
+- Handle empty, None, or malformed inputs gracefully — raise a clear ValueError or return a
+  sensible default rather than letting the function crash uncaught.
+- tool_name must be a valid snake_case Python identifier and must match the main function's name.
+"""
+
+
+def _user_prompt(
+    task_description: str,
+    prior_code: str | None,
+    error_feedback: str | None,
+) -> str:
+    if prior_code is None and error_feedback is None:
+        return f"Task: {task_description}"
+    return f"""Task: {task_description}
+
+Your previous attempt failed. Here is the code you generated:
+
+```python
+{prior_code}
+```
+
+Here is the exact failure (AST security gate violations or pytest/sandbox traceback):
+
+{error_feedback}
+
+Fix the code so it satisfies the task and passes validation. Do not repeat the same mistake."""
+
+
+class ToolArchitect:
+    def synthesize(
+        self,
+        task_description: str,
+        attempt: int = 1,
+        prior_code: str | None = None,
+        error_feedback: str | None = None,
+    ) -> SynthesizedToolBundle:
+        model_name = HAIKU_MODEL if attempt == 1 else SONNET_MODEL
+        llm = ChatAnthropic(model=model_name, max_tokens=4096)
+        structured_llm = llm.with_structured_output(SynthesizedToolBundle)
+
+        messages = [
+            ("system", _system_prompt()),
+            ("human", _user_prompt(task_description, prior_code, error_feedback)),
+        ]
+        return structured_llm.invoke(messages)
