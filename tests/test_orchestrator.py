@@ -200,13 +200,13 @@ def test_max_attempts_exhausted_terminates_as_failed():
     assert registry.list_skills() == []
 
 
-_api_key = os.getenv("ANTHROPIC_API_KEY", "")
+_api_key = os.getenv("GOOGLE_API_KEY", "")
 
 
 @pytest.mark.integration
 @pytest.mark.skipif(
     not _api_key or _api_key == "your_api_key_here",
-    reason="ANTHROPIC_API_KEY not set in .env — skipping live orchestrator integration test",
+    reason="GOOGLE_API_KEY not set in .env — skipping live orchestrator integration test",
 )
 def test_run_skill_forge_end_to_end_live():
     registry = SkillRegistry(storage_path=":memory:")

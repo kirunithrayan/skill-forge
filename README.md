@@ -7,7 +7,7 @@ A self-evolving Agentic AI system that detects missing capabilities at runtime, 
 A closed loop of five stages, orchestrated as a LangGraph state machine with a self-healing retry path:
 
 1. **Semantic skill lookup** (`skill_registry/memory.py`) — embed the task with `fastembed` and query a local Qdrant collection. A match at cosine ≥ 0.85 triggers an instant warm-start.
-2. **Tool Architect synthesis** (`orchestrator/tool_architect.py`) — Claude Haiku (attempt 1) or Sonnet (retries) generates a typed Python tool plus a pytest/Hypothesis fuzz suite.
+2. **Tool Architect synthesis** (`orchestrator/tool_architect.py`) — Gemini Flash-Lite (attempt 1) or Gemini Flash (retries) generates a typed Python tool plus a pytest/Hypothesis fuzz suite. Both are on Google's free API tier.
 3. **AST security gate** (`security_gate/ast_validator.py`) — parses the generated code without executing it; enforces an import allowlist, blocks dangerous builtins, and blocks dunder sandbox-escape chains.
 4. **Docker sandbox** (`docker_sandbox/runner.py`) — runs the tool and its tests in a disposable, non-root, read-only, network-gated container.
 5. **Hot-registry commit** (`mcp_server/server.py`) — on success, the tool is persisted, indexed, and hot-loaded live onto a running FastMCP server with zero restart.
@@ -19,7 +19,7 @@ Gate or sandbox failures feed the exact violation or traceback back into synthes
 - Python 3.11
 - Docker (the current user must be in the `docker` group)
 - Node.js 18+ and npm (for the dashboard)
-- An Anthropic API key (only required for live synthesis — the AST gate, sandbox, registry, and dry-run benchmarks work with zero API cost)
+- A Google Gemini API key (only required for live synthesis — the AST gate, sandbox, registry, and dry-run benchmarks work with zero API cost). Get one free at [aistudio.google.com](https://aistudio.google.com) — no payment method required.
 
 ## Setup
 
@@ -27,7 +27,7 @@ Gate or sandbox failures feed the exact violation or traceback back into synthes
 python3.11 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env   # then fill in ANTHROPIC_API_KEY for live synthesis
+cp .env.example .env   # then fill in GOOGLE_API_KEY for live synthesis
 ```
 
 ```bash
@@ -66,7 +66,7 @@ python -m mcp_server.server
 # Zero API cost — deterministic implementations, real AST gate, real Docker sandbox, real Qdrant
 python -m benchmarks.eval_suite --mode dry-run
 
-# Real Claude API calls — requires ANTHROPIC_API_KEY in .env
+# Real Gemini API calls — requires GOOGLE_API_KEY in .env (free tier)
 python -m benchmarks.eval_suite --mode live
 ```
 
@@ -80,7 +80,7 @@ skill-forge/
 ├── docker_sandbox/          # Ephemeral, locked-down container runner
 ├── skill_registry/          # Embedded Qdrant procedural memory + anti-bloat consolidation
 ├── orchestrator/
-│   ├── tool_architect.py    # LLM-driven tool + fuzz-test synthesis (Haiku -> Sonnet escalation)
+│   ├── tool_architect.py    # LLM-driven tool + fuzz-test synthesis (Gemini Flash-Lite -> Flash escalation)
 │   ├── graph.py              # LangGraph self-healing state machine
 │   └── tracing.py           # Lightweight JSONL execution tracing
 ├── mcp_server/               # FastMCP server with live hot-reload of verified skills

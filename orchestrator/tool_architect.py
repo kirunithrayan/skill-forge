@@ -1,22 +1,23 @@
 """Tool Architect: LLM-driven synthesis of typed MCP tools and fuzz tests.
 
 Generates a self-contained Python tool module plus a pytest/Hypothesis fuzz
-test suite from a natural-language task description. Uses Claude Haiku on
-the first attempt and escalates to Claude Sonnet on retries, feeding back
+test suite from a natural-language task description. Uses Gemini Flash-Lite
+on the first attempt and escalates to Gemini Flash on retries, feeding back
 the prior attempt's exact AST violations or sandbox traceback so the model
-can fix the specific failure rather than guessing.
+can fix the specific failure rather than guessing. Both models are on
+Google's free API tier.
 """
 
 from dotenv import load_dotenv
-from langchain_anthropic import ChatAnthropic
+from langchain_google_genai import ChatGoogleGenerativeAI
 from pydantic import BaseModel, Field
 
 from security_gate.ast_validator import ALLOWED_IMPORTS, BLOCKED_NAMES
 
 load_dotenv()
 
-HAIKU_MODEL = "claude-haiku-4-5"
-SONNET_MODEL = "claude-sonnet-5"
+FAST_MODEL = "gemini-3.5-flash-lite"
+ESCALATION_MODEL = "gemini-3.8-flash"
 
 
 class SynthesizedToolBundle(BaseModel):
@@ -101,8 +102,8 @@ class ToolArchitect:
         prior_code: str | None = None,
         error_feedback: str | None = None,
     ) -> SynthesizedToolBundle:
-        model_name = HAIKU_MODEL if attempt == 1 else SONNET_MODEL
-        llm = ChatAnthropic(model=model_name, max_tokens=4096)
+        model_name = FAST_MODEL if attempt == 1 else ESCALATION_MODEL
+        llm = ChatGoogleGenerativeAI(model=model_name, max_tokens=4096)
         structured_llm = llm.with_structured_output(SynthesizedToolBundle, include_raw=True)
 
         messages = [
@@ -112,8 +113,9 @@ class ToolArchitect:
         result = structured_llm.invoke(messages)
 
         # include_raw=True returns {"raw": AIMessage, "parsed": ..., "parsing_error": ...}
-        # on the real ChatAnthropic path. Mocked test doubles return the bundle directly,
-        # so fall back to zeroed usage rather than assuming the wrapped shape.
+        # on the real ChatGoogleGenerativeAI path (same langchain-core contract as every
+        # other provider). Mocked test doubles return the bundle directly, so fall back
+        # to zeroed usage rather than assuming the wrapped shape.
         if isinstance(result, dict) and "parsed" in result:
             bundle = result["parsed"]
             if bundle is None:

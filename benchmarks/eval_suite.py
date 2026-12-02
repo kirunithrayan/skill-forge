@@ -6,7 +6,7 @@ quantifiable pipeline metrics. `--mode dry-run` swaps in a deterministic
 `DryRunArchitect` (zero API cost, zero network) that returns known-good
 implementations plus two deliberately broken Attempt-1 variants so the
 self-healing retry path is actually exercised rather than assumed.
-`--mode live` uses the real ToolArchitect against the Anthropic API.
+`--mode live` uses the real ToolArchitect against the Google Gemini API.
 
 Usage:
     python -m benchmarks.eval_suite --mode dry-run
@@ -961,7 +961,7 @@ class DryRunArchitect:
             raise KeyError(f"DryRunArchitect has no deterministic implementation for: {task_description!r}")
 
         tool_code, test_code = impl["variants"].get(attempt, impl["variants"]["default"])
-        model_name = "dryrun-haiku" if attempt == 1 else "dryrun-sonnet"
+        model_name = "dryrun-fast" if attempt == 1 else "dryrun-escalation"
         # Synthetic but realistic-shaped token counts, scaled to prompt/response size,
         # so dry-run metrics aren't literally zero while still costing nothing real.
         self.last_usage = {
@@ -1234,10 +1234,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.mode == "live":
-        api_key = os.environ.get("ANTHROPIC_API_KEY", "")
+        api_key = os.environ.get("GOOGLE_API_KEY", "")
         if not api_key or api_key == "your_api_key_here":
             print(
-                "ERROR: --mode live requires a real ANTHROPIC_API_KEY in .env "
+                "ERROR: --mode live requires a real GOOGLE_API_KEY in .env "
                 "(it is currently unset or still the placeholder value).",
                 file=sys.stderr,
             )
