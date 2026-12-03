@@ -66,13 +66,24 @@ def build_skill_forge_graph(registry: SkillRegistry, architect: ToolArchitect):
 
     def synthesize_node(state: OrchestratorState) -> dict:
         prior_bundle = state.get("bundle")
-        bundle = architect.synthesize(
-            state["task_description"],
-            attempt=state["attempt"],
-            prior_code=prior_bundle.tool_code if prior_bundle else None,
-            error_feedback=state.get("error_feedback"),
-        )
-        return {"bundle": bundle}
+        try:
+            bundle = architect.synthesize(
+                state["task_description"],
+                attempt=state["attempt"],
+                prior_code=prior_bundle.tool_code if prior_bundle else None,
+                error_feedback=state.get("error_feedback"),
+            )
+        except Exception as exc:
+            # Transient provider failures (rate limits, server overload, a
+            # malformed/unparseable response) shouldn't crash the whole run -
+            # treat them as a failed attempt so the same retry/escalation
+            # path used for AST and sandbox failures handles this too.
+            return {
+                "bundle": None,
+                "error_feedback": f"Tool Architect call failed: {exc}",
+                "attempt": state["attempt"] + 1,
+            }
+        return {"bundle": bundle, "error_feedback": None}
 
     def security_gate_node(state: OrchestratorState) -> dict:
         result = validate_source(state["bundle"].tool_code)
@@ -119,6 +130,11 @@ def build_skill_forge_graph(registry: SkillRegistry, architect: ToolArchitect):
     def route_after_lookup(state: OrchestratorState) -> Literal["warm_start", "cold_start"]:
         return state["execution_mode"]
 
+    def route_after_synthesize(state: OrchestratorState) -> Literal["ok", "retry", "failed"]:
+        if state.get("bundle") is not None:
+            return "ok"
+        return "retry" if state["attempt"] <= state["max_attempts"] else "failed"
+
     def route_after_gate(state: OrchestratorState) -> Literal["passed", "retry", "failed"]:
         if state["audit_result"].is_valid:
             return "passed"
@@ -143,7 +159,11 @@ def build_skill_forge_graph(registry: SkillRegistry, architect: ToolArchitect):
         route_after_lookup,
         {"warm_start": END, "cold_start": "synthesize"},
     )
-    graph.add_edge("synthesize", "security_gate")
+    graph.add_conditional_edges(
+        "synthesize",
+        route_after_synthesize,
+        {"ok": "security_gate", "retry": "synthesize", "failed": "fail"},
+    )
     graph.add_conditional_edges(
         "security_gate",
         route_after_gate,

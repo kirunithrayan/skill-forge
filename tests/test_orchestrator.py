@@ -175,6 +175,63 @@ def test_sandbox_retry_heals_to_attempt_two():
     _assert_no_leftover_containers()
 
 
+class FlakyArchitect:
+    """Raises on specific attempts to simulate a transient provider failure
+    (rate limit, server overload, malformed response) - discovered for real
+    against the live Gemini API, where synthesize_node originally had no
+    exception handling at all and a single 503 crashed the whole run."""
+
+    def __init__(self, bundles_by_attempt: dict, fail_on_attempts: set):
+        self.bundles_by_attempt = bundles_by_attempt
+        self.fail_on_attempts = fail_on_attempts
+        self.calls = []
+
+    def synthesize(self, task_description, attempt=1, prior_code=None, error_feedback=None):
+        self.calls.append({"attempt": attempt, "error_feedback": error_feedback})
+        if attempt in self.fail_on_attempts:
+            raise RuntimeError("503 UNAVAILABLE: simulated transient provider error")
+        return self.bundles_by_attempt[attempt]
+
+
+def test_synthesize_exception_retry_heals_to_attempt_two():
+    registry = SkillRegistry(storage_path=":memory:")
+    architect = FlakyArchitect(
+        {2: _bundle("add_numbers", VALID_TOOL_CODE, VALID_TEST_CODE)},
+        fail_on_attempts={1},
+    )
+
+    result = run_skill_forge(
+        "add two integers together",
+        registry=registry,
+        architect=architect,
+        thread_id="synthesize-exception-retry",
+    )
+
+    assert result["status"] == "succeeded"
+    assert len(architect.calls) == 2
+    assert architect.calls[0]["attempt"] == 1
+    assert architect.calls[1]["attempt"] == 2
+    assert "503" in architect.calls[1]["error_feedback"]
+    _assert_no_leftover_containers()
+
+
+def test_synthesize_exception_on_every_attempt_terminates_as_failed():
+    registry = SkillRegistry(storage_path=":memory:")
+    architect = FlakyArchitect({}, fail_on_attempts={1, 2, 3})
+
+    result = run_skill_forge(
+        "add two integers together",
+        registry=registry,
+        architect=architect,
+        max_attempts=3,
+        thread_id="synthesize-exception-exhausted",
+    )
+
+    assert result["status"] == "failed"
+    assert len(architect.calls) == 3
+    assert result["registered_skill"] is None
+
+
 def test_max_attempts_exhausted_terminates_as_failed():
     registry = SkillRegistry(storage_path=":memory:")
     architect = FakeArchitect(
