@@ -4,6 +4,8 @@ A self-evolving Agentic AI system that detects missing capabilities at runtime, 
 
 ## Architecture
 
+![Skill Forge architecture](docs/figures/architecture.png)
+
 A closed loop of five stages, orchestrated as a LangGraph state machine with a self-healing retry path:
 
 1. **Semantic skill lookup** (`skill_registry/memory.py`) — embed the task with `fastembed` and query a local Qdrant collection. A match at cosine ≥ 0.85 triggers an instant warm-start.
@@ -107,7 +109,11 @@ The dry-run benchmark exercises the real orchestrator, AST gate, Docker sandbox,
 | Warm-Start Hit Rate | 5/5 (100%) |
 | Warm-Start Latency Speedup | ~200x |
 
-Regenerate with `python -m benchmarks.eval_suite --mode dry-run` (writes `benchmarks/output/REPORT.md`).
+![Dry-run vs live results](docs/figures/results_dry_vs_live.png)
+
+![Warm-start speedup](docs/figures/warm_start_speedup.png)
+
+Regenerate with `python -m benchmarks.eval_suite --mode dry-run` (writes `benchmarks/output/REPORT.md`), then `python scripts/make_figures.py` to redraw the figures in `docs/figures/`.
 
 ### Real-world finding (live run on Gemini's free tier)
 
