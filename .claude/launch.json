@@ -12,6 +12,16 @@
       "port": 8000
     },
     {
+      "name": "skill-forge-api-offline",
+      "runtimeExecutable": "sg",
+      "runtimeArgs": [
+        "docker",
+        "-c",
+        "SKILL_FORGE_ARCHITECT=offline /home/kiru/Documents/agentic/.venv/bin/uvicorn api.app:app --host 127.0.0.1 --port 8000"
+      ],
+      "port": 8000
+    },
+    {
       "name": "skill-forge-frontend",
       "runtimeExecutable": "npm",
       "runtimeArgs": ["--prefix", "frontend", "run", "dev", "--", "--port", "5173"],

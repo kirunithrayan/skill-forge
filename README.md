@@ -56,6 +56,8 @@ cd frontend && npm run dev
 
 Then open `http://localhost:5173`.
 
+No internet or Gemini quota? Start the backend with `SKILL_FORGE_ARCHITECT=offline` to swap the LLM for the deterministic benchmark architect. The AST gate, Docker sandbox, Qdrant memory and hot-load still run for real, and the dashboard shows an "Offline mode" badge. See [`docs/DEMO_SCRIPT.md`](docs/DEMO_SCRIPT.md) for a step-by-step live demo.
+
 **Run the standalone MCP server** (hot-reloading FastMCP server, syncs existing skills from the registry on startup):
 
 ```bash

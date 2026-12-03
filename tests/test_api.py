@@ -65,7 +65,8 @@ def test_health_check_returns_ok(tmp_path):
     client, _ = _build_client(tmp_path)
     resp = client.get("/api/health")
     assert resp.status_code == 200
-    assert resp.json() == {"status": "ok"}
+    assert resp.json()["status"] == "ok"
+    assert resp.json()["architect"] in {"gemini", "offline"}
 
 
 def test_forge_stream_runs_pipeline_and_registers_skill(tmp_path):

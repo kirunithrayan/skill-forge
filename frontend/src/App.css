@@ -9,6 +9,23 @@
   margin: 0 0 4px;
 }
 
+.mode-badge {
+  display: inline-block;
+  margin-left: 12px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--panel-border);
+  font-size: 12px;
+  font-weight: 500;
+  vertical-align: middle;
+  color: var(--text-dim);
+}
+
+.mode-badge.mode-offline {
+  border-color: #f47230;
+  color: #f8a77d;
+}
+
 .dashboard-header p {
   color: var(--text-dim);
   margin: 0 0 28px;

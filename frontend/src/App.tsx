@@ -18,8 +18,14 @@ function App() {
     )
   }, [])
 
+  const [architect, setArchitect] = useState<string | null>(null)
+
   useEffect(() => {
     refreshSkills()
+    fetch('/api/health')
+      .then((res) => res.json())
+      .then((body) => setArchitect(body.architect ?? null))
+      .catch(() => setArchitect(null))
   }, [refreshSkills])
 
   const handleApprove = async (toolName: string) => {
@@ -35,7 +41,14 @@ function App() {
   return (
     <div className="dashboard">
       <header className="dashboard-header">
-        <h1>Skill Forge</h1>
+        <h1>
+          Skill Forge
+          {architect && (
+            <span className={`mode-badge mode-${architect}`}>
+              {architect === 'offline' ? 'Offline mode: deterministic architect' : 'Live: Gemini'}
+            </span>
+          )}
+        </h1>
         <p>Self-evolving MCP tool synthesis — live pipeline &amp; HITL control</p>
       </header>
 

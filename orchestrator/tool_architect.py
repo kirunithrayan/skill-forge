@@ -19,6 +19,12 @@ load_dotenv()
 FAST_MODEL = "gemini-3.5-flash-lite"
 ESCALATION_MODEL = "gemini-3.8-flash"
 
+# Fail fast instead of silently retrying for minutes when the network or the
+# free-tier quota is gone: a failed call becomes a failed attempt, which the
+# orchestrator's self-healing loop already handles.
+REQUEST_TIMEOUT_S = 60
+MAX_CLIENT_RETRIES = 1
+
 
 class SynthesizedToolBundle(BaseModel):
     tool_name: str = Field(
@@ -103,7 +109,12 @@ class ToolArchitect:
         error_feedback: str | None = None,
     ) -> SynthesizedToolBundle:
         model_name = FAST_MODEL if attempt == 1 else ESCALATION_MODEL
-        llm = ChatGoogleGenerativeAI(model=model_name, max_tokens=4096)
+        llm = ChatGoogleGenerativeAI(
+            model=model_name,
+            max_tokens=4096,
+            timeout=REQUEST_TIMEOUT_S,
+            max_retries=MAX_CLIENT_RETRIES,
+        )
         structured_llm = llm.with_structured_output(SynthesizedToolBundle, include_raw=True)
 
         messages = [

@@ -5,6 +5,7 @@ __pycache__/
 .hypothesis/
 .env
 qdrant_storage/
+qdrant_storage_offline/
 node_modules/
 frontend/dist/
 *.log

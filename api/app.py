@@ -5,18 +5,37 @@ orchestrator run stage-by-stage over Server-Sent Events, inspect and
 approve forged skills (the HITL gate), and unload them live.
 """
 
+import os
 import uuid
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import EventSourceResponse
 from pydantic import BaseModel
+from starlette.concurrency import iterate_in_threadpool
 
 from mcp_server.server import SkillForgeMCPServer
 from orchestrator.graph import build_skill_forge_graph
 from skill_registry.memory import SkillRecord, SkillRegistry
 
 ALLOWED_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"]
+
+# SKILL_FORGE_ARCHITECT=offline swaps Gemini for the benchmark's deterministic
+# DryRunArchitect (no network, no API key). Everything else -- AST gate, Docker
+# sandbox, Qdrant memory, hot-load -- still runs for real. It only knows the
+# benchmark task descriptions in benchmarks/tasks.json.
+ARCHITECT_MODE = os.environ.get("SKILL_FORGE_ARCHITECT", "gemini").lower()
+
+
+def _default_server() -> SkillForgeMCPServer:
+    if ARCHITECT_MODE == "offline":
+        from benchmarks.eval_suite import DryRunArchitect
+
+        # Separate memory so offline-built skills never mix with live Gemini ones.
+        return SkillForgeMCPServer(
+            SkillRegistry("qdrant_storage_offline"), architect=DryRunArchitect()
+        )
+    return SkillForgeMCPServer(SkillRegistry())
 
 
 class ForgeRequest(BaseModel):
@@ -43,7 +62,7 @@ def _find_skill(server: SkillForgeMCPServer, tool_name: str) -> SkillRecord | No
 
 def create_app(server: SkillForgeMCPServer | None = None) -> FastAPI:
     if server is None:
-        server = SkillForgeMCPServer(SkillRegistry())
+        server = _default_server()
         server.sync_from_registry()
 
     app = FastAPI(title="Skill Forge API")
@@ -56,7 +75,7 @@ def create_app(server: SkillForgeMCPServer | None = None) -> FastAPI:
 
     @app.get("/api/health")
     def health() -> dict:
-        return {"status": "ok"}
+        return {"status": "ok", "architect": ARCHITECT_MODE}
 
     @app.get("/api/skills")
     def list_skills() -> list[dict]:
@@ -97,11 +116,14 @@ def create_app(server: SkillForgeMCPServer | None = None) -> FastAPI:
         thread_id = str(uuid.uuid4())
 
         try:
-            for update in compiled.stream(
+            # The graph is synchronous (LLM call, Docker run). Step it in a worker
+            # thread so the event loop keeps serving /api/skills etc. mid-forge.
+            updates = compiled.stream(
                 initial_state,
                 config={"configurable": {"thread_id": thread_id}},
                 stream_mode="updates",
-            ):
+            )
+            async for update in iterate_in_threadpool(updates):
                 for node_name, partial in update.items():
                     current_state.update(partial)
                     yield {
