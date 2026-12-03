@@ -1006,6 +1006,9 @@ class EvalHarness:
         self.max_attempts = max_attempts
         self.registry = SkillRegistry(storage_path=":memory:")
         self.architect = DryRunArchitect() if mode == "dry-run" else ToolArchitect()
+        # TraceRecorder appends; start each benchmark run with a clean file so
+        # traces from earlier runs don't get mixed into this run's analysis.
+        (self.output_dir / "traces.jsonl").unlink(missing_ok=True)
         self.tracer = TraceRecorder(output_path=self.output_dir / "traces.jsonl", trace_id=f"eval-{mode}")
         self.results: list[dict] = []
         self._cold_tool_names: dict[str, str] = {}

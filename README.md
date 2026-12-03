@@ -95,4 +95,22 @@ skill-forge/
 
 ## Evaluation Results
 
-The dry-run benchmark exercises the real orchestrator, AST gate, Docker sandbox, and Qdrant memory against 30 fixed tasks at zero API cost, including two deliberately broken first attempts to verify the self-healing retry path actually heals rather than just existing in theory. See `benchmarks/output/REPORT.md` after running `python -m benchmarks.eval_suite --mode dry-run` for the current numbers — a recent run measured a 100% self-healed pass rate, 100% AST adversarial interception rate, and a ~199x warm-start latency speedup over cold-start synthesis.
+### Headline results (dry-run, reproducible)
+
+The dry-run benchmark exercises the real orchestrator, AST gate, Docker sandbox, and Qdrant memory against 30 fixed tasks at zero API cost. Only the LLM is replaced, by deterministic implementations, two of which are deliberately broken on the first attempt so the self-healing retry path is actually exercised.
+
+| Metric | Value |
+|---|---|
+| Zero-Shot Attempt-1 Pass Rate | 18/20 (90%) |
+| Final Self-Healed Pass Rate | 20/20 (100%) |
+| AST Adversarial Interception Rate | 5/5 (100%) |
+| Warm-Start Hit Rate | 5/5 (100%) |
+| Warm-Start Latency Speedup | ~200x |
+
+Regenerate with `python -m benchmarks.eval_suite --mode dry-run` (writes `benchmarks/output/REPORT.md`).
+
+### Real-world finding (live run on Gemini's free tier)
+
+A live run against the real Gemini API is kept in [`docs/LIVE_RUN_REPORT.md`](docs/LIVE_RUN_REPORT.md). It built 9/20 tools. The traces show why. When the fast model's first attempt failed, the pipeline correctly escalated to `gemini-3.8-flash`. Partway through the run, that model's free-tier capacity ran out, first with `503 UNAVAILABLE` and then with `429 RESOURCE_EXHAUSTED`. Every later task that needed a retry had no model to retry with. The two warm-start misses follow from this: their target tools were among the ones never built. The AST gate still blocked 5/5 attacks.
+
+The first live run exposed one real bug: an API error inside synthesis crashed the whole pipeline. Synthesis errors are now treated as failed attempts that go through the normal retry path. The main lessons are that sustained throughput on a free tier is limited by the escalation model's quota, and that live LLM benchmarks need a deterministic dry-run alongside them to give reproducible numbers.
