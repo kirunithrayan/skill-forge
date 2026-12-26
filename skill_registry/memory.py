@@ -33,13 +33,22 @@ COLLECTION_NAME = "skill_forge_tools"
 EMBEDDING_MODEL = "BAAI/bge-small-en-v1.5"
 EMBEDDING_DIM = 384
 
+# fastembed defaults to /tmp/fastembed_cache, which is wiped on reboot -- the
+# model would then need re-downloading (internet!) before the app can start.
+# Keep it in the project instead (gitignored). Override with FASTEMBED_CACHE_PATH.
+EMBEDDING_CACHE_DIR = os.environ.get(
+    "FASTEMBED_CACHE_PATH", str(Path(__file__).resolve().parent.parent / ".cache" / "fastembed")
+)
+
 _embedder_singleton: TextEmbedding | None = None
 
 
 def _get_embedder() -> TextEmbedding:
     global _embedder_singleton
     if _embedder_singleton is None:
-        _embedder_singleton = TextEmbedding(model_name=EMBEDDING_MODEL, threads=2)
+        _embedder_singleton = TextEmbedding(
+            model_name=EMBEDDING_MODEL, threads=2, cache_dir=EMBEDDING_CACHE_DIR
+        )
     return _embedder_singleton
 
 

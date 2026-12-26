@@ -11,3 +11,4 @@ frontend/dist/
 *.log
 benchmarks/output/
 benchmarks/traces.jsonl
+.cache/
