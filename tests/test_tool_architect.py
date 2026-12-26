@@ -1,7 +1,14 @@
 import os
 from unittest.mock import patch
 
+import httpx
 import pytest
+from google.genai.errors import ServerError
+from langchain_google_genai.chat_models import (
+    GoogleAPIError,
+    GoogleAuthenticationError,
+    GoogleRateLimitError,
+)
 
 from docker_sandbox.runner import run_in_sandbox
 from orchestrator.tool_architect import (
@@ -130,6 +137,62 @@ def test_last_usage_extracted_from_include_raw_response():
         "output_tokens": 17,
         "model": FAST_MODEL,
     }
+
+
+def _overloaded() -> GoogleAPIError:
+    return GoogleAPIError(503, {"error": {"code": 503, "message": "high demand"}})
+
+
+def _failing_model(failures: dict):
+    """A recording chat model that raises failures[model_name] when invoked."""
+
+    class _FailingChatModel(_RecordingChatModel):
+        def invoke(self, messages):
+            exc = failures.get(self.kwargs["model"])
+            if exc is not None:
+                raise exc
+            return super().invoke(messages)
+
+    return _FailingChatModel
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [_overloaded(), GoogleRateLimitError("429 quota"), httpx.ReadTimeout("timed out")],
+    ids=["overloaded", "quota", "timeout"],
+)
+def test_retry_falls_back_to_fast_model_when_escalation_is_unavailable(exc):
+    architect = ToolArchitect()
+    model = _failing_model({ESCALATION_MODEL: exc})
+    with patch("orchestrator.tool_architect.ChatGoogleGenerativeAI", model):
+        bundle = architect.synthesize(
+            "task", attempt=2, prior_code="def broken(): ...", error_feedback="boom at line 1"
+        )
+
+    assert bundle == _DUMMY_BUNDLE
+    used = [i.kwargs["model"] for i in _RecordingChatModel.instances]
+    assert used == [ESCALATION_MODEL, FAST_MODEL]
+    assert architect.last_usage["model"] == FAST_MODEL
+    # The fallback still sees the failure it has to fix.
+    retry_prompt = _RecordingChatModel.instances[1].messages[1][1]
+    assert "def broken(): ..." in retry_prompt
+    assert "boom at line 1" in retry_prompt
+
+
+def test_both_models_unavailable_raises_for_the_orchestrator_to_handle():
+    model = _failing_model({ESCALATION_MODEL: _overloaded(), FAST_MODEL: _overloaded()})
+    with patch("orchestrator.tool_architect.ChatGoogleGenerativeAI", model):
+        with pytest.raises(ServerError):
+            ToolArchitect().synthesize("task", attempt=2)
+
+
+def test_bad_api_key_does_not_trigger_fallback():
+    model = _failing_model({ESCALATION_MODEL: GoogleAuthenticationError("401 bad key")})
+    with patch("orchestrator.tool_architect.ChatGoogleGenerativeAI", model):
+        with pytest.raises(GoogleAuthenticationError):
+            ToolArchitect().synthesize("task", attempt=2)
+
+    assert len(_RecordingChatModel.instances) == 1
 
 
 _api_key = os.getenv("GOOGLE_API_KEY", "")

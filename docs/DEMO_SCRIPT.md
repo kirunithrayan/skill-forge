@@ -30,6 +30,9 @@ cd frontend && npm run dev
 
 Open `http://localhost:5173`. The badge next to the title says which mode is running.
 
+In live mode a retry can pause for about 25 seconds: if Google's bigger model is
+overloaded, the system waits, then switches to the fast model. That is normal.
+
 **Decide live vs offline:** do one practice forge in live mode. If it fails or takes
 over a minute (bad Wi-Fi or quota used up), restart Terminal 1 in offline mode.
 Be honest with the evaluators about which mode you are showing — the badge makes that clear.

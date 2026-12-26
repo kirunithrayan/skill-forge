@@ -4,12 +4,15 @@ Generates a self-contained Python tool module plus a pytest/Hypothesis fuzz
 test suite from a natural-language task description. Uses Gemini Flash-Lite
 on the first attempt and escalates to Gemini Flash on retries, feeding back
 the prior attempt's exact AST violations or sandbox traceback so the model
-can fix the specific failure rather than guessing. Both models are on
-Google's free API tier.
+can fix the specific failure rather than guessing. If the escalation model is
+overloaded, out of quota or too slow, the same attempt falls back to
+Flash-Lite. Both models are on Google's free API tier.
 """
 
+import httpx
 from dotenv import load_dotenv
 from langchain_google_genai import ChatGoogleGenerativeAI
+from langchain_google_genai.chat_models import GoogleAPIError, GoogleRateLimitError
 from pydantic import BaseModel, Field
 
 from security_gate.ast_validator import ALLOWED_IMPORTS, BLOCKED_NAMES
@@ -24,6 +27,14 @@ ESCALATION_MODEL = "gemini-3.8-flash"
 # orchestrator's self-healing loop already handles.
 REQUEST_TIMEOUT_S = 60
 MAX_CLIENT_RETRIES = 1
+
+# The escalation model has a fallback, so don't wait as long for it.
+ESCALATION_TIMEOUT_S = 25
+
+# "This model can't answer right now" errors: server overload/deadline (5xx),
+# used-up quota (429), client-side timeout. Anything else (e.g. a bad API key)
+# would fail on the fallback model too, so it is raised as is.
+MODEL_UNAVAILABLE_ERRORS = (GoogleAPIError, GoogleRateLimitError, httpx.TimeoutException)
 
 
 class SynthesizedToolBundle(BaseModel):
@@ -108,19 +119,25 @@ class ToolArchitect:
         prior_code: str | None = None,
         error_feedback: str | None = None,
     ) -> SynthesizedToolBundle:
-        model_name = FAST_MODEL if attempt == 1 else ESCALATION_MODEL
-        llm = ChatGoogleGenerativeAI(
-            model=model_name,
-            max_tokens=4096,
-            timeout=REQUEST_TIMEOUT_S,
-            max_retries=MAX_CLIENT_RETRIES,
-        )
-        structured_llm = llm.with_structured_output(SynthesizedToolBundle, include_raw=True)
-
         messages = [
             ("system", _system_prompt()),
             ("human", _user_prompt(task_description, prior_code, error_feedback)),
         ]
+        if attempt == 1:
+            return self._call(FAST_MODEL, REQUEST_TIMEOUT_S, messages)
+        try:
+            return self._call(ESCALATION_MODEL, ESCALATION_TIMEOUT_S, messages)
+        except MODEL_UNAVAILABLE_ERRORS:
+            return self._call(FAST_MODEL, REQUEST_TIMEOUT_S, messages)
+
+    def _call(self, model_name: str, timeout_s: int, messages: list) -> SynthesizedToolBundle:
+        llm = ChatGoogleGenerativeAI(
+            model=model_name,
+            max_tokens=4096,
+            timeout=timeout_s,
+            max_retries=MAX_CLIENT_RETRIES,
+        )
+        structured_llm = llm.with_structured_output(SynthesizedToolBundle, include_raw=True)
         result = structured_llm.invoke(messages)
 
         # include_raw=True returns {"raw": AIMessage, "parsed": ..., "parsing_error": ...}

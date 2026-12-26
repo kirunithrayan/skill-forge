@@ -16,7 +16,7 @@ MCP tools. See README.md for architecture and docs/DEMO_SCRIPT.md for the live d
 ## Rules
 
 - Never read, print or commit `.env` (real Google API key). A hook blocks it; edit `.env.example` instead.
-- LLM is Google Gemini free tier (`gemini-3.5-flash-lite` attempt 1, `gemini-3.8-flash` retries). The user has no paid API credits - don't suggest paid APIs.
+- LLM is Google Gemini free tier (`gemini-3.5-flash-lite` attempt 1, `gemini-3.8-flash` retries, falling back to flash-lite when it is unavailable). The user has no paid API credits - don't suggest paid APIs.
 - Headline results are the dry-run numbers; `docs/LIVE_RUN_REPORT.md` is a saved record - don't edit it.
 - Files written to `synthesized_tools/` by test runs are generated output; delete them if untracked after testing.
 - The embedding model is cached in `.cache/fastembed` (gitignored), not /tmp, so it survives reboots.
