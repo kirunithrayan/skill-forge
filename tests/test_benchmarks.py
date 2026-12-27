@@ -108,3 +108,16 @@ def test_dry_run_representative_subset_produces_clean_artifacts(tmp_path):
     assert "Skill Forge Evaluation Report" in report_text
     assert "AST Adversarial Interception Rate | 5/5 (100.0%)" in report_text
     assert "Warm-Start Hit Rate | 1/1 (100.0%)" in report_text
+
+
+def test_a_warm_start_miss_does_not_build_a_tool(tmp_path):
+    harness = EvalHarness(mode="dry-run", output_dir=tmp_path)
+    calls = []
+    harness.architect.synthesize = lambda *args: calls.append(args)
+    task = next(t for t in load_tasks() if t["category"] == "warm_start")
+
+    result = harness.run_warm_start(task)  # nothing was built before, so there is nothing to find
+
+    assert (result["hit"], result["score"], result["matched_tool_name"]) == (False, None, None)
+    assert calls == []
+    assert "Warm-Start Hit Rate | 0/1 (0.0%)" in harness.write_report().read_text()

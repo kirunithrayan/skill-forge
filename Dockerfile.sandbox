@@ -1,6 +1,8 @@
 FROM python:3.11-slim
 
-RUN pip install --no-cache-dir pytest hypothesis pydantic typing_extensions httpx
+# The same versions as on the host: a tool that passes its tests here must also load there.
+COPY constraints.txt /tmp/constraints.txt
+RUN pip install --no-cache-dir -c /tmp/constraints.txt pytest hypothesis pydantic typing_extensions httpx
 
 RUN useradd --create-home --uid 1000 --shell /usr/sbin/nologin sandboxuser \
     && mkdir -p /sandbox \

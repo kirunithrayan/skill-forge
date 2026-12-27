@@ -6,6 +6,8 @@ __pycache__/
 .env
 qdrant_storage/
 qdrant_storage_offline/
+# Written whenever a tool is forged; the memory above is the original.
+synthesized_tools/*.py
 node_modules/
 frontend/dist/
 *.log

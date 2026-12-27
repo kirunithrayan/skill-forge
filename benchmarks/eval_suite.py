@@ -113,31 +113,37 @@ class EvalHarness:
         return result
 
     def run_warm_start(self, task: dict) -> dict:
+        """Ask for a saved tool in other words, through the same pipeline as a cold start."""
+        graph = build_skill_forge_graph(self.registry, self.architect)
+        state = new_run(task["description"], self.max_attempts)
         start = time.monotonic()
-        match = self.registry.lookup_skill(task["description"])
+        updates = graph.stream(state, config=run_config(task["task_id"]), stream_mode="updates")
+        found = next(updates)["lookup"]
         duration_ms = (time.monotonic() - start) * 1000
+        updates.close()  # after a miss the pipeline would go on and build a new tool
 
+        skill = found.get("matched_skill")
         self.tracer.record(
             task_id=task["task_id"],
             stage="lookup",
-            execution_mode="warm_start" if match else "cold_start",
+            execution_mode=found["execution_mode"],
             attempt=1,
             duration_ms=duration_ms,
-            status="succeeded" if match else "failed",
+            status="succeeded" if skill else "failed",
         )
 
         expected_tool_name = self._cold_tool_names.get(task.get("paraphrase_of"))
         result = {
             "task_id": task["task_id"],
             "category": "warm_start",
-            "hit": match is not None,
-            "score": match.score if match else None,
+            "hit": skill is not None,
+            "score": found.get("match_score"),
             "duration_ms": duration_ms,
             "input_tokens": 0,  # the lookup never calls the LLM
             "output_tokens": 0,
-            "matched_tool_name": match.skill.tool_name if match else None,
+            "matched_tool_name": skill.tool_name if skill else None,
             "expected_tool_name": expected_tool_name,
-            "correct_match": match is not None and match.skill.tool_name == expected_tool_name,
+            "correct_match": skill is not None and skill.tool_name == expected_tool_name,
         }
         self.results.append(result)
         return result

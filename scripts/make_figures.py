@@ -10,6 +10,7 @@ Usage:
 """
 
 import re
+import sys
 from pathlib import Path
 
 import matplotlib
@@ -52,15 +53,24 @@ plt.rcParams.update({
 })
 
 
-def parse_report(path: Path) -> dict:
-    text = path.read_text()
-    metrics = {}
-    for name in RATE_METRICS:
-        m = re.search(rf"\| {re.escape(name)} \| (\d+)/(\d+) \(([\d.]+)%\) \|", text)
-        metrics[name] = float(m.group(3))
+def parse_report(path: Path, mode: str) -> dict:
+    """Read the metrics of a benchmark report; stop with a clear message if it does not fit."""
+    how_to_fix = "Run the full benchmark first: python -m benchmarks.eval_suite --mode dry-run"
+    if not path.exists():
+        sys.exit(f"ERROR: {path} does not exist. {how_to_fix}")
+    text = path.read_text(encoding="utf-8")
+    if f"**Mode:** {mode}" not in text:
+        sys.exit(f"ERROR: {path} is not a {mode} report. {how_to_fix}")
+
+    def value(name: str, pattern: str) -> float:
+        match = re.search(rf"\| {re.escape(name)} \| {pattern}", text)
+        if match is None:
+            sys.exit(f"ERROR: {path} has no value for '{name}'. {how_to_fix}")
+        return float(match.group(1))
+
+    metrics = {name: value(name, r"\d+/\d+ \(([\d.]+)%\)") for name in RATE_METRICS}
     for name in ("Avg Cold-Start Latency", "Avg Warm-Start Latency"):
-        m = re.search(rf"\| {name} \| ([\d.]+) ms \|", text)
-        metrics[name] = float(m.group(1))
+        metrics[name] = value(name, r"([\d.]+) ms")
     return metrics
 
 
@@ -75,8 +85,8 @@ def results_chart(dry: dict, live: dict) -> None:
             (-bar_h / 2 - gap, live[metric], ORANGE),
         ):
             ax.barh(y + offset, value, height=bar_h, color=color)
-            ax.text(value + 1.2, y + offset, f"{value:.0f}%", va="center",
-                    fontsize=11, color=INK)
+            ax.text(value + 1.2, y + offset, f"{value:.0f}%", va="center", fontsize=11, color=INK,
+                    bbox=dict(facecolor=SURFACE, edgecolor="none", pad=1))  # hides the grid line behind
 
     ax.set_yticks(range(len(RATE_METRICS)))
     ax.set_yticklabels(list(reversed(RATE_LABELS)))
@@ -98,12 +108,12 @@ def results_chart(dry: dict, live: dict) -> None:
         fontsize=11, labelcolor=INK_2,
     )
     fig.suptitle("Skill Forge benchmark: 30 tasks", x=0.02, ha="left",
-                 fontsize=15, fontweight="bold", y=0.995)
-    fig.text(0.02, 0.005,
+                 fontsize=15, fontweight="bold", y=0.97)
+    fig.text(0.02, 0.02,
              "Live run: when a first try failed, the retry had no model to use because the free tier's "
              "escalation-model quota ran out (503 / 429 errors).",
              fontsize=9.5, color=INK_2)
-    fig.tight_layout(rect=(0, 0.03, 1, 0.985))
+    fig.tight_layout(rect=(0, 0.05, 1, 0.97))
     fig.savefig(OUT / "results_dry_vs_live.png", dpi=200)
     plt.close(fig)
 
@@ -123,8 +133,8 @@ def latency_figure(dry: dict) -> None:
     fig.text(0.50, 0.36, f"Reuse from memory (warm start):  {warm:.0f} ms", fontsize=14,
              color=INK)
     fig.text(0.04, 0.10,
-             "Dry-run averages. Warm start skips the LLM, AST gate and sandbox entirely, "
-             "so it also uses 0 LLM tokens.", fontsize=9.5, color=INK_2)
+             "Dry-run averages, both measured through the pipeline. A warm start needs no LLM call "
+             "(0 tokens) and no sandbox run.", fontsize=9.5, color=INK_2)
     fig.savefig(OUT / "warm_start_speedup.png", dpi=200)
     plt.close(fig)
 
@@ -180,7 +190,7 @@ def architecture_diagram() -> None:
     for src in ("gate", "sandbox"):
         arrow((left - 0.4, rows[src] + h / 2), (left - 0.4, rows["arch"] + h / 2),
               color=ORANGE, dashed=True, rad=-0.45 if src == "gate" else -0.6)
-    ax.text(9, 37.5, "fail → send exact\nerror back,\nretry ≤ 3 attempts",
+    ax.text(9, 37.5, "fail → send exact\nerror back, at most\n3 attempts in total",
             fontsize=10, color=INK, ha="center", va="center")
 
     # Legend
@@ -198,8 +208,8 @@ def architecture_diagram() -> None:
 
 def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
-    dry = parse_report(ROOT / "benchmarks" / "output" / "REPORT.md")
-    live = parse_report(ROOT / "docs" / "LIVE_RUN_REPORT.md")
+    dry = parse_report(ROOT / "benchmarks" / "output" / "REPORT.md", mode="dry-run")
+    live = parse_report(ROOT / "docs" / "LIVE_RUN_REPORT.md", mode="live")
     architecture_diagram()
     results_chart(dry, live)
     latency_figure(dry)

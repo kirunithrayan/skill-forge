@@ -1,9 +1,13 @@
-langgraph>=0.2.0
+# What Skill Forge uses. constraints.txt pins the exact versions it was tested with.
+-c constraints.txt
+
+langgraph>=1.0
 langchain-google-genai>=4.0.0
-fastmcp>=2.0.0
+fastmcp>=4.0
 qdrant-client[fastembed]>=1.11.0
 fastembed>=0.9.0
 pydantic>=2.8.0
+typing_extensions>=4.12
 docker>=7.1.0
 pytest>=8.3.0
 hypothesis>=6.112.0
