@@ -1,12 +1,16 @@
+import json
 import os
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
 import httpx
 import pytest
-from google.genai.errors import ServerError
 from langchain_google_genai.chat_models import (
     GoogleAPIError,
     GoogleAuthenticationError,
+    GoogleModelNotFoundError,
     GoogleRateLimitError,
 )
 
@@ -14,6 +18,7 @@ from docker_sandbox.runner import run_in_sandbox
 from orchestrator.tool_architect import (
     ESCALATION_MODEL,
     FAST_MODEL,
+    ArchitectError,
     SynthesizedToolBundle,
     ToolArchitect,
 )
@@ -114,12 +119,13 @@ def test_model_escalates_from_fast_to_escalation_on_retry():
     assert ESCALATION_MODEL == "gemini-3.8-flash"
 
 
-def test_chat_model_receives_max_tokens_and_no_sampling_params():
+def test_chat_model_thinks_and_gets_no_sampling_params():
     with patch("orchestrator.tool_architect.ChatGoogleGenerativeAI", _RecordingChatModel):
         ToolArchitect().synthesize("task")
 
     kwargs = _RecordingChatModel.instances[0].kwargs
-    assert kwargs.get("max_tokens") == 4096
+    assert kwargs["max_tokens"] == 8192
+    assert kwargs["thinking_level"] == "medium"
     assert "temperature" not in kwargs
     assert "top_p" not in kwargs
 
@@ -158,21 +164,24 @@ def _failing_model(failures: dict):
 
 @pytest.mark.parametrize(
     "exc",
-    [_overloaded(), GoogleRateLimitError("429 quota"), httpx.ReadTimeout("timed out")],
-    ids=["overloaded", "quota", "timeout"],
+    [_overloaded(), GoogleRateLimitError("429 quota"), GoogleModelNotFoundError("404"),
+     httpx.ReadTimeout("timed out")],
+    ids=["overloaded", "quota", "retired", "timeout"],
 )
-def test_retry_falls_back_to_fast_model_when_escalation_is_unavailable(exc):
+@pytest.mark.parametrize("attempt", [1, 2])
+def test_the_other_model_takes_over_when_one_is_unavailable(exc, attempt):
     architect = ToolArchitect()
-    model = _failing_model({ESCALATION_MODEL: exc})
+    first, second = (FAST_MODEL, ESCALATION_MODEL) if attempt == 1 else (ESCALATION_MODEL, FAST_MODEL)
+    model = _failing_model({first: exc})
     with patch("orchestrator.tool_architect.ChatGoogleGenerativeAI", model):
         bundle = architect.synthesize(
-            "task", attempt=2, prior_code="def broken(): ...", error_feedback="boom at line 1"
+            "task", attempt=attempt, prior_code="def broken(): ...", error_feedback="boom at line 1"
         )
 
     assert bundle == _DUMMY_BUNDLE
     used = [i.kwargs["model"] for i in _RecordingChatModel.instances]
-    assert used == [ESCALATION_MODEL, FAST_MODEL]
-    assert architect.last_usage["model"] == FAST_MODEL
+    assert used == [first, second]
+    assert architect.last_usage["model"] == second
     # The fallback still sees the failure it has to fix.
     retry_prompt = _RecordingChatModel.instances[1].messages[1][1]
     assert "def broken(): ..." in retry_prompt
@@ -182,17 +191,58 @@ def test_retry_falls_back_to_fast_model_when_escalation_is_unavailable(exc):
 def test_both_models_unavailable_raises_for_the_orchestrator_to_handle():
     model = _failing_model({ESCALATION_MODEL: _overloaded(), FAST_MODEL: _overloaded()})
     with patch("orchestrator.tool_architect.ChatGoogleGenerativeAI", model):
-        with pytest.raises(ServerError):
+        with pytest.raises(ArchitectError, match="Google's models are overloaded"):
             ToolArchitect().synthesize("task", attempt=2)
 
 
 def test_bad_api_key_does_not_trigger_fallback():
-    model = _failing_model({ESCALATION_MODEL: GoogleAuthenticationError("401 bad key")})
+    model = _failing_model({ESCALATION_MODEL: GoogleAuthenticationError("401 API key not valid")})
     with patch("orchestrator.tool_architect.ChatGoogleGenerativeAI", model):
-        with pytest.raises(GoogleAuthenticationError):
+        with pytest.raises(ArchitectError, match="Check GOOGLE_API_KEY"):
             ToolArchitect().synthesize("task", attempt=2)
 
     assert len(_RecordingChatModel.instances) == 1
+
+
+@pytest.fixture
+def slow_google(monkeypatch):
+    """A local stand-in for Google: the big model never answers, Flash-Lite does at once."""
+    answer = {"role": "model", "parts": [{"text": _DUMMY_BUNDLE.model_dump_json()}]}
+    body = json.dumps({"candidates": [{"content": answer, "finishReason": "STOP"}]}).encode()
+
+    class Google(BaseHTTPRequestHandler):
+        def do_POST(self):
+            if ESCALATION_MODEL in self.path:
+                time.sleep(1.5)
+                return
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Google)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("GOOGLE_API_KEY", "not-a-real-key")
+    monkeypatch.setenv("GOOGLE_GEMINI_BASE_URL", f"http://127.0.0.1:{server.server_port}")
+    monkeypatch.setattr("orchestrator.tool_architect.REQUEST_TIMEOUT_S", 1)
+    yield
+    server.shutdown()
+
+
+def test_a_real_timeout_makes_the_other_model_take_over(slow_google):
+    # With the real client: it reports a timeout with a class of its own (httpx2, not httpx).
+    architect = ToolArchitect()
+    assert architect.synthesize("task", attempt=2) == _DUMMY_BUNDLE
+    assert architect.last_usage["model"] == FAST_MODEL
+
+
+def test_no_internet_is_explained(monkeypatch):
+    monkeypatch.setenv("GOOGLE_API_KEY", "not-a-real-key")
+    monkeypatch.setenv("GOOGLE_GEMINI_BASE_URL", "http://127.0.0.1:9")  # nothing listens there
+    with pytest.raises(ArchitectError, match="Check the internet connection"):
+        ToolArchitect().synthesize("task")
 
 
 _api_key = os.getenv("GOOGLE_API_KEY", "")

@@ -28,6 +28,10 @@ TEST_FILENAME = "test_synthesized_tool.py"
 # so a correct tool must not be killed just because the laptop is busy.
 TIMEOUT_SEC = 30
 
+# A sandbox lives for seconds. An older one belongs to a process that was killed
+# before it could clean up.
+ORPHAN_AGE_SEC = 600
+
 # pytest prints failures and the summary last, so the end is the useful part.
 MAX_OUTPUT_CHARS = 6000
 
@@ -71,6 +75,13 @@ def check_sandbox() -> None:
             raise _image_missing() from exc
 
 
+def _remove_orphans(client: docker.DockerClient) -> None:
+    for container in client.containers.list(all=True, sparse=True, filters={"label": OWNER_LABEL}):
+        if time.time() - container.attrs["Created"] > ORPHAN_AGE_SEC:
+            with suppress(APIError):  # another process may be removing it, too
+                container.remove(force=True)
+
+
 def _write(path: Path, code: str) -> None:
     path.write_bytes(code.encode("utf-8", errors="replace"))
     path.chmod(0o755)
@@ -97,11 +108,14 @@ def run_in_sandbox(
         _write(Path(host_dir) / TEST_FILENAME, test_code)
 
         try:
+            _remove_orphans(client)
             # create + start, not run(): run() would try to download a missing
             # image and leaves the container behind if it cannot be started.
             container = client.containers.create(
                 SANDBOX_IMAGE,
-                command=["pytest", "-q", "--tb=short", "-p", "no:cacheprovider", TEST_FILENAME],
+                # `timeout` ends an endless loop even if this process is gone by then.
+                command=["timeout", "--signal=KILL", str(timeout_sec + 30),
+                         "pytest", "-q", "--tb=short", "-p", "no:cacheprovider", TEST_FILENAME],
                 working_dir="/sandbox",
                 labels={OWNER_LABEL: str(os.getpid())},
                 volumes={host_dir: {"bind": "/sandbox", "mode": "ro"}},

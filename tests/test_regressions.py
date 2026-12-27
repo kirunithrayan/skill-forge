@@ -6,6 +6,7 @@ import uuid
 import pytest
 from fastmcp import Client
 
+from docker_sandbox.runner import SandboxExecutionResult
 from mcp_server.server import SkillForgeMCPServer, _tool_builtins
 from orchestrator.graph import run_skill_forge
 from orchestrator.tool_architect import SynthesizedToolBundle
@@ -58,6 +59,41 @@ def test_the_opposite_request_does_not_get_the_wrong_tool(registry):
     ))
     assert registry.lookup_skill("Convert a binary string to a decimal integer") is not None
     assert registry.lookup_skill("Convert a decimal integer to a binary string") is None
+
+
+class EmiArchitect:
+    """Answers like Gemini, whose description shares almost no words with the request."""
+
+    def synthesize(self, *args, **kwargs):
+        return SynthesizedToolBundle(
+            tool_name="calculate_emi",
+            description="Calculate the Equated Monthly Installment (EMI) for a loan given principal "
+                        "amount, annual interest rate, and tenure in months.",
+            tool_code="def calculate_emi(principal: float, rate: float, months: int) -> float:\n"
+                      "    return principal * (1 + rate) / months\n",
+            test_code="def test_nothing():\n    pass\n",
+        )
+
+
+def test_typing_the_same_request_twice_reuses_the_tool(registry, monkeypatch):
+    passed = SandboxExecutionResult(
+        passed=True, exit_code=0, stdout="", stderr="", duration_sec=0.1, timed_out=False
+    )
+    monkeypatch.setattr("orchestrator.graph.run_in_sandbox", lambda *args, **kwargs: passed)
+
+    runs = [run_skill_forge("I need the emi for a loan", registry, EmiArchitect()) for _ in range(2)]
+
+    assert [run["execution_mode"] for run in runs] == ["cold_start", "warm_start"]
+    assert runs[1]["matched_skill"].tool_name == "calculate_emi"
+
+
+def test_sorting_by_key_is_not_sorting_by_value(registry):
+    registry.register_skill(_record(
+        "sort_dictionary_by_value", "def sort_dictionary_by_value(d: dict) -> dict:\n    return d\n",
+        "Sorts a dictionary by its values.",
+    ))
+    assert registry.lookup_skill("sort a dictionary by its values") is not None
+    assert registry.lookup_skill("sort a dictionary by its keys") is None
 
 
 def test_a_new_tool_does_not_overwrite_a_different_tool_with_the_same_name(registry):

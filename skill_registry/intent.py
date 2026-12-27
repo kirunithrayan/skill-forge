@@ -28,7 +28,7 @@ PROPERTIES = [
     ("maximum max largest biggest highest greatest", "minimum min smallest lowest least"),
     ("longest", "shortest"), ("first", "last"), ("prefix", "suffix"), ("even", "odd"),
     ("vowel", "consonant"), ("word", "character letter"), ("simple", "compound"),
-    ("union", "intersection"), ("row", "column"), ("mean average", "median", "mode"),
+    ("union", "intersection"), ("row", "column"), ("key", "value"), ("mean average", "median", "mode"),
     ("until before", "since after"),
     ("area", "perimeter circumference", "volume"),
 ]

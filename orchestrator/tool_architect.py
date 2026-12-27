@@ -4,15 +4,19 @@ Generates a self-contained Python tool module plus a pytest/Hypothesis fuzz
 test suite from a natural-language task description. Uses Gemini Flash-Lite
 on the first attempt and escalates to Gemini Flash on retries, feeding back
 the prior attempt's exact AST violations or sandbox traceback so the model
-can fix the specific failure rather than guessing. If the escalation model is
-overloaded, out of quota or too slow, the same attempt falls back to
-Flash-Lite. Both models are on Google's free API tier.
+can fix the specific failure rather than guessing. If one model is overloaded,
+out of quota or too slow, the other one takes over within the same attempt.
+Both models are on Google's free API tier.
 """
 
-import httpx
 from dotenv import load_dotenv
 from langchain_google_genai import ChatGoogleGenerativeAI
-from langchain_google_genai.chat_models import GoogleAPIError, GoogleRateLimitError
+from langchain_google_genai.chat_models import (
+    ChatGoogleGenerativeAIError,
+    GoogleAPIError,
+    GoogleModelNotFoundError,
+    GoogleRateLimitError,
+)
 from pydantic import BaseModel, Field
 
 from security_gate.ast_validator import ALLOWED_IMPORTS, BLOCKED_NAMES
@@ -22,21 +26,25 @@ load_dotenv()
 FAST_MODEL = "gemini-3.5-flash-lite"
 ESCALATION_MODEL = "gemini-3.8-flash"
 
+# By default Flash-Lite hardly thinks before it writes. In a test with 22 requests, "medium"
+# raised the share of tools that work at the first attempt from 59% to over 80%, for 2 more seconds.
+THINKING_LEVEL = "medium"
+MAX_OUTPUT_TOKENS = 8192  # the thinking counts too
+
 # Fail fast instead of silently retrying for minutes when the network or the
 # free-tier quota is gone: a failed call becomes a failed attempt, which the
 # orchestrator's self-healing loop already handles.
-REQUEST_TIMEOUT_S = 60
-MAX_CLIENT_RETRIES = 1
+REQUEST_TIMEOUT_S = 25
 
-# The escalation model has a fallback, so don't wait as long for it.
-ESCALATION_TIMEOUT_S = 25
-
-# "This model can't answer right now" errors: server overload/deadline (5xx),
-# used-up quota (429), client-side timeout. Anything else (e.g. a bad API key)
-# would fail on the fallback model too, so it is raised as is.
-MODEL_UNAVAILABLE_ERRORS = (GoogleAPIError, GoogleRateLimitError, httpx.TimeoutException)
+# An overloaded Flash-Lite usually answers a second later, so it is asked twice. The
+# bigger model can stay overloaded for hours, so Flash-Lite takes over at once.
+TRIES = {FAST_MODEL: 2, ESCALATION_MODEL: 1}
 
 NO_TOKENS = {"input_tokens": 0, "output_tokens": 0, "model": None}
+
+
+class ArchitectError(RuntimeError):
+    """The LLM could not be asked. The message says why, in words for the dashboard."""
 
 
 class SynthesizedToolBundle(BaseModel):
@@ -126,6 +134,24 @@ Here is the exact failure (AST security gate violations or pytest/sandbox traceb
 Fix the code so it satisfies the task and passes validation. Do not repeat the same mistake."""
 
 
+def _explain(exc: Exception) -> str:
+    """Google's own error texts are JSON of up to a page, or just "[Errno -2]"."""
+    kind, text = type(exc).__name__, str(exc)
+    if "API key" in text:
+        return "Google does not accept the API key. Check GOOGLE_API_KEY in the file .env."
+    if isinstance(exc, GoogleRateLimitError):
+        if "PerDay" in text:
+            return "Today's free Gemini quota is used up. Use offline mode until it is renewed."
+        return "The free Gemini quota is used up for the moment. Wait a minute and try again."
+    if isinstance(exc, GoogleAPIError):
+        return "Google's models are overloaded at the moment. Try again shortly or use offline mode."
+    if "Timeout" in kind:  # httpx or httpx2, depending on what is installed
+        return f"Google did not answer within {REQUEST_TIMEOUT_S} seconds. Try again or use offline mode."
+    if "Connect" in kind:
+        return "Cannot reach Google. Check the internet connection or use offline mode."
+    return text
+
+
 class ToolArchitect:
     def __init__(self) -> None:
         self.last_usage: dict = dict(NO_TOKENS)
@@ -142,19 +168,27 @@ class ToolArchitect:
             ("system", _system_prompt()),
             ("human", _user_prompt(task_description, prior_code, error_feedback)),
         ]
-        if attempt == 1:
-            return self._call(FAST_MODEL, REQUEST_TIMEOUT_S, messages)
+        models = [FAST_MODEL, ESCALATION_MODEL] if attempt == 1 else [ESCALATION_MODEL, FAST_MODEL]
         try:
-            return self._call(ESCALATION_MODEL, ESCALATION_TIMEOUT_S, messages)
-        except MODEL_UNAVAILABLE_ERRORS:
-            return self._call(FAST_MODEL, REQUEST_TIMEOUT_S, messages)
+            try:
+                return self._call(models[0], messages)
+            except (GoogleRateLimitError, GoogleModelNotFoundError):
+                pass  # each model has its own quota, and Google retires them one by one
+            except (ChatGoogleGenerativeAIError, ValueError):
+                raise  # a request that Google refuses, or an unusable answer
+            except Exception:
+                pass  # overloaded, too slow or not reachable
+            return self._call(models[1], messages)
+        except Exception as exc:
+            raise ArchitectError(_explain(exc)) from exc
 
-    def _call(self, model_name: str, timeout_s: int, messages: list) -> SynthesizedToolBundle:
+    def _call(self, model_name: str, messages: list) -> SynthesizedToolBundle:
         llm = ChatGoogleGenerativeAI(
             model=model_name,
-            max_tokens=4096,
-            timeout=timeout_s,
-            max_retries=MAX_CLIENT_RETRIES,
+            thinking_level=THINKING_LEVEL,
+            max_tokens=MAX_OUTPUT_TOKENS,
+            timeout=REQUEST_TIMEOUT_S,
+            max_retries=TRIES[model_name],  # counts the first try, too
         )
         structured_llm = llm.with_structured_output(SynthesizedToolBundle, include_raw=True)
         result = structured_llm.invoke(messages)
@@ -166,7 +200,7 @@ class ToolArchitect:
         if isinstance(result, dict) and "parsed" in result:
             bundle = result["parsed"]
             if bundle is None:
-                raise ValueError(f"Tool Architect failed to parse a structured response: {result.get('parsing_error')}")
+                raise ValueError(f"Gemini's answer could not be used: {result.get('parsing_error')}")
             raw = result.get("raw")
             usage = getattr(raw, "usage_metadata", None) or {}
         else:

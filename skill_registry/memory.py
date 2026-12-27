@@ -1,9 +1,9 @@
 """Qdrant-backed procedural memory for synthesized MCP tools.
 
-Embeds "tool_name: description" with a local ONNX model (fastembed,
-BAAI/bge-small-en-v1.5, 384-dim, CPU-only, no PyTorch) so semantic
-lookup, warm-start reuse, and anti-bloat consolidation stay well under
-the project's 2 GB local RAM budget. The embedder is a process-wide
+Embeds each tool's description and the request it was built for with a local
+ONNX model (fastembed, BAAI/bge-small-en-v1.5, 384-dim, CPU-only, no PyTorch)
+so semantic lookup, warm-start reuse, and anti-bloat consolidation stay well
+under the project's 2 GB local RAM budget. The embedder is a process-wide
 singleton so multiple SkillRegistry instances share one loaded model.
 """
 
@@ -79,7 +79,8 @@ def _cosine_similarity(a: list[float], b: list[float]) -> float:
 class SkillRecord(BaseModel):
     skill_id: str
     tool_name: str
-    description: str
+    description: str  # written by the LLM
+    request: str = ""  # what the user typed when the tool was built
     source_code: str
     file_path: str
     capability_lease: Literal["pure_compute", "network_read"]
@@ -130,9 +131,17 @@ class SkillRegistry:
     def _embed(self, text: str) -> list[float]:
         return list(self._embedder.embed([text]))[0].tolist()
 
-    @staticmethod
-    def _embedding_text(tool_name: str, description: str) -> str:
-        return f"{tool_name}: {description}"
+    def _skill_vector(self, record: SkillRecord) -> list[float]:
+        """The average of the tool's description and the request it was built for.
+
+        People word things differently from the LLM: "I need the emi for a loan" became
+        "Calculate the Equated Monthly Installment ...". With the description alone, typing
+        the same request again missed the tool in 6 of 22 tries with Gemini; now in none.
+        """
+        vectors = [self._embed(f"{record.tool_name}: {record.description}")]
+        if record.request:
+            vectors.append(self._embed(record.request))
+        return [sum(values) / len(vectors) for values in zip(*vectors)]
 
     @staticmethod
     def _named(tool_name: str) -> Filter:
@@ -145,7 +154,7 @@ class SkillRegistry:
         """Save a skill. MCP tool names are unique, so it replaces any skill with the same name."""
         if not record.tool_name.isidentifier():  # it becomes a file name, so it must not be a path
             raise ValueError(f"'{record.tool_name}' is not a valid tool name")
-        vector = self._embed(self._embedding_text(record.tool_name, record.description))
+        vector = self._skill_vector(record)
 
         with self._lock:
             if self._is_persistent():

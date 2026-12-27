@@ -1,4 +1,7 @@
-from docker_sandbox.runner import check_sandbox, run_in_sandbox
+import time
+from unittest.mock import Mock
+
+from docker_sandbox.runner import _remove_orphans, check_sandbox, run_in_sandbox
 from tests.docker_check import assert_no_leftover_containers
 
 ADD_TOOL_CODE = """
@@ -92,6 +95,15 @@ def test_infinite_loop():
     assert result.timed_out
     assert not result.passed
     assert_no_leftover_containers()
+
+
+def test_only_old_containers_are_removed_as_orphans():
+    old, new = Mock(attrs={"Created": time.time() - 3600}), Mock(attrs={"Created": time.time() - 5})
+    client = Mock()
+    client.containers.list.return_value = [old, new]
+    _remove_orphans(client)
+    old.remove.assert_called_once_with(force=True)
+    new.remove.assert_not_called()
 
 
 def test_a_suite_where_every_test_is_skipped_is_not_a_pass():

@@ -174,6 +174,7 @@ def build_skill_forge_graph(
             skill_id=str(uuid.uuid4()),
             tool_name=tool_name,
             description=bundle.description,
+            request=state["task_description"],
             source_code=bundle.tool_code,
             file_path=f"synthesized_tools/{tool_name}.py",
             capability_lease=state["audit_result"].capability_lease,
