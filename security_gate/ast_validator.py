@@ -18,7 +18,8 @@ one function with ordinary named parameters.
 
 This is a strong filter, not a mathematical proof - Python is too dynamic for
 that. Behind it stand the Docker sandbox, the restricted builtins a tool is
-loaded with (mcp_server/server.py) and the human who reads and approves it.
+loaded with (mcp_server/server.py), the guard that watches it while it runs
+(mcp_server/runtime_guard.py) and the human who reads and approves it.
 """
 
 import ast
@@ -34,8 +35,8 @@ CapabilityLease = Literal["pure_compute", "network_read"]
 
 # Third-party modules listed here must also be installed in Dockerfile.sandbox.
 ALLOWED_IMPORTS = frozenset({
-    "typing", "pydantic", "math", "json", "re", "statistics", "datetime",
-    "decimal", "collections", "itertools", "functools", "dataclasses",
+    "typing", "typing_extensions", "pydantic", "math", "json", "re", "statistics",
+    "datetime", "decimal", "collections", "itertools", "functools", "dataclasses",
     "enum", "string", "uuid", "httpx", "__future__",
 })
 
@@ -51,6 +52,7 @@ NETWORK_IMPORTS = frozenset({"httpx"})
 # Public parts of allowed modules that open files or run strings as code.
 BLOCKED_MEMBERS = {
     "typing": {"get_type_hints", "ForwardRef"},
+    "typing_extensions": {"get_type_hints", "ForwardRef", "evaluate_forward_ref", "get_annotations"},
     "string": {"Formatter"},
     "dataclasses": {"make_dataclass"},
     "enum": {"global_enum"},

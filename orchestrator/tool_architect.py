@@ -90,6 +90,8 @@ Hard constraints on tool_code. A security gate rejects any violation:
 - tool_name must be a valid snake_case Python identifier and must match the main function's name.
 - The main function takes ordinary named parameters with type hints: built-in types, Enums or
   Pydantic models. No *args, no **kwargs, no positional-only parameters.
+- It returns data that fits into JSON: built-in types or Pydantic models, never NaN or infinity.
+- If you need TypedDict, import it from typing_extensions, not from typing.
 - Every other function in the module starts with an underscore.
 - Handle empty, None, or malformed inputs gracefully — raise a clear ValueError or return a
   sensible default rather than letting the function crash uncaught.

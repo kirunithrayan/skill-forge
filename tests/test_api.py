@@ -1,13 +1,12 @@
 import json
 
-import docker
 from fastapi.testclient import TestClient
 
 from api.app import create_app
-from docker_sandbox.runner import SANDBOX_IMAGE
 from mcp_server.server import SkillForgeMCPServer
 from orchestrator.tool_architect import SynthesizedToolBundle
 from skill_registry.memory import SkillRegistry
+from tests.docker_check import assert_no_leftover_containers
 
 VALID_TOOL_CODE = """
 def add_numbers(a: int, b: int) -> int:
@@ -47,12 +46,6 @@ def _parse_sse(text: str) -> list[dict]:
         line = chunk.removeprefix("data: ")
         events.append(json.loads(line))
     return events
-
-
-def _assert_no_leftover_containers():
-    client = docker.from_env()
-    leftover = client.containers.list(all=True, filters={"ancestor": SANDBOX_IMAGE})
-    assert leftover == []
 
 
 def _build_client(tmp_path, architect=None):
@@ -95,7 +88,7 @@ def test_forge_stream_runs_pipeline_and_registers_skill(tmp_path):
     assert match["live"] is True
     assert "def add_numbers" in match["source_code"]
 
-    _assert_no_leftover_containers()
+    assert_no_leftover_containers()
 
 
 def test_approve_skill_flips_approved_and_404_for_unknown(tmp_path):

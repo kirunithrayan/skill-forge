@@ -113,4 +113,4 @@ def test_a_tool_name_cannot_be_a_path(server, tmp_path):
 
 def test_a_loaded_tool_cannot_import_os_even_if_the_gate_missed_it():
     with pytest.raises(ImportError):
-        _tool_builtins()["__import__"]("os", {}, {}, (), 0)
+        _tool_builtins("pure_compute")["__import__"]("os", {}, {}, (), 0)

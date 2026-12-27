@@ -143,6 +143,8 @@ class SkillRegistry:
 
     def register_skill(self, record: SkillRecord) -> str:
         """Save a skill. MCP tool names are unique, so it replaces any skill with the same name."""
+        if not record.tool_name.isidentifier():  # it becomes a file name, so it must not be a path
+            raise ValueError(f"'{record.tool_name}' is not a valid tool name")
         vector = self._embed(self._embedding_text(record.tool_name, record.description))
 
         with self._lock:

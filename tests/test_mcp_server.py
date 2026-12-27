@@ -1,14 +1,13 @@
 import asyncio
 import uuid
 
-import docker
 import pytest
 from fastmcp import Client
 
-from docker_sandbox.runner import SANDBOX_IMAGE
 from mcp_server.server import SkillForgeMCPServer
 from orchestrator.tool_architect import SynthesizedToolBundle
 from skill_registry.memory import SkillRecord, SkillRegistry
+from tests.docker_check import assert_no_leftover_containers
 
 VALID_TOOL_CODE = """
 def add_numbers(a: int, b: int) -> int:
@@ -60,12 +59,6 @@ def _make_record(tool_name: str, description: str, source_code: str, **overrides
     )
     defaults.update(overrides)
     return SkillRecord(**defaults)
-
-
-def _assert_no_leftover_containers():
-    client = docker.from_env()
-    leftover = client.containers.list(all=True, filters={"ancestor": SANDBOX_IMAGE})
-    assert leftover == []
 
 
 def test_hot_load_and_invoke_live_skill(tmp_path):
@@ -168,4 +161,4 @@ def test_forge_and_register_tool_meta_tool_end_to_end(tmp_path):
             assert call_result.data == 9
 
     asyncio.run(_check())
-    _assert_no_leftover_containers()
+    assert_no_leftover_containers()

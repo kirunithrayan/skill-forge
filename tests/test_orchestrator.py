@@ -1,13 +1,12 @@
 import os
 import uuid
 
-import docker
 import pytest
 
-from docker_sandbox.runner import SANDBOX_IMAGE
 from orchestrator.graph import run_skill_forge
 from orchestrator.tool_architect import SynthesizedToolBundle, ToolArchitect
 from skill_registry.memory import SkillRecord, SkillRegistry
+from tests.docker_check import assert_no_leftover_containers
 
 VALID_TOOL_CODE = """
 def add_numbers(a: int, b: int) -> int:
@@ -86,12 +85,6 @@ def _make_record(tool_name: str, description: str, source_code: str, **overrides
     return SkillRecord(**defaults)
 
 
-def _assert_no_leftover_containers():
-    client = docker.from_env()
-    leftover = client.containers.list(all=True, filters={"ancestor": SANDBOX_IMAGE})
-    assert leftover == []
-
-
 def test_warm_start_shortcut_skips_synthesis_pipeline():
     registry = SkillRegistry(storage_path=":memory:")
     registry.register_skill(_make_record("parse_ics_events", ICS_DESCRIPTION, VALID_TOOL_CODE))
@@ -126,7 +119,7 @@ def test_cold_start_happy_path_registers_unapproved_skill():
     assert architect.calls[0]["error_feedback"] is None
 
     assert any(s.tool_name == "add_numbers" for s in registry.list_skills())
-    _assert_no_leftover_containers()
+    assert_no_leftover_containers()
 
 
 def test_ast_gate_retry_heals_to_attempt_two():
@@ -148,7 +141,7 @@ def test_ast_gate_retry_heals_to_attempt_two():
     assert architect.calls[1]["attempt"] == 2
     assert architect.calls[1]["prior_code"] == UNSAFE_TOOL_CODE
     assert "disallowed_import" in architect.calls[1]["error_feedback"]
-    _assert_no_leftover_containers()
+    assert_no_leftover_containers()
 
 
 def test_sandbox_retry_heals_to_attempt_two():
@@ -172,7 +165,7 @@ def test_sandbox_retry_heals_to_attempt_two():
     assert architect.calls[1]["attempt"] == 2
     assert architect.calls[1]["prior_code"] == BUGGY_TOOL_CODE
     assert "assert" in architect.calls[1]["error_feedback"].lower()
-    _assert_no_leftover_containers()
+    assert_no_leftover_containers()
 
 
 class FlakyArchitect:
@@ -213,7 +206,7 @@ def test_synthesize_exception_retry_heals_to_attempt_two():
     assert architect.calls[1]["attempt"] == 2
     # The outage says nothing about the code, so it must not be shown to the LLM as feedback.
     assert architect.calls[1]["error_feedback"] is None
-    _assert_no_leftover_containers()
+    assert_no_leftover_containers()
 
 
 def test_synthesize_exception_on_every_attempt_terminates_as_failed():
@@ -281,4 +274,4 @@ def test_run_skill_forge_end_to_end_live():
     assert result["status"] == "succeeded"
     assert result["registered_skill"] is not None
     assert result["registered_skill"].approved is False
-    _assert_no_leftover_containers()
+    assert_no_leftover_containers()

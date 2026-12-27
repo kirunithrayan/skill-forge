@@ -11,15 +11,16 @@ import os
 import re
 import tempfile
 import time
-from contextlib import closing
+from contextlib import closing, suppress
 from pathlib import Path
 
 import docker
-from docker.errors import DockerException, ImageNotFound
+from docker.errors import APIError, DockerException, ImageNotFound
 from docker.types import LogConfig
 from pydantic import BaseModel
 
 SANDBOX_IMAGE = "skill-forge-sandbox:latest"
+OWNER_LABEL = "skill-forge.process"  # which process started a container
 TOOL_FILENAME = "synthesized_tool.py"
 TEST_FILENAME = "test_synthesized_tool.py"
 
@@ -102,6 +103,7 @@ def run_in_sandbox(
                 SANDBOX_IMAGE,
                 command=["pytest", "-q", "--tb=short", "-p", "no:cacheprovider", TEST_FILENAME],
                 working_dir="/sandbox",
+                labels={OWNER_LABEL: str(os.getpid())},
                 volumes={host_dir: {"bind": "/sandbox", "mode": "ro"}},
                 read_only=True,
                 tmpfs={"/tmp": "size=64m,mode=1777"},
@@ -132,7 +134,8 @@ def run_in_sandbox(
             except Exception:  # requests raises different errors for a timeout
                 exit_code = -1
                 timed_out = True
-                container.kill()
+                with suppress(APIError):  # it may have ended by itself just now
+                    container.kill()
             stdout = _logs(container, stdout=True, stderr=False)
             stderr = _logs(container, stdout=False, stderr=True)
         except DockerException as exc:

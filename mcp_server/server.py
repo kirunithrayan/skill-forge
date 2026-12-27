@@ -4,8 +4,9 @@ Wraps a FastMCP instance so verified skills from the SkillRegistry can be
 loaded, swapped, and unloaded on a live server with zero restarts. Every
 skill is re-validated through the Phase 1 AST security gate immediately
 before import, so untrusted source code can never reach importlib even
-if it somehow slipped past validation earlier in the pipeline. As a second
-layer, the module runs with restricted builtins (see `_tool_builtins`).
+if it somehow slipped past validation earlier in the pipeline. Two more
+layers back the gate up: the module runs with restricted builtins (see
+`_tool_builtins`) and is watched while it runs (see `runtime_guard.py`).
 """
 
 import builtins
@@ -22,6 +23,7 @@ from typing import Callable
 from fastmcp import FastMCP
 from fastmcp.tools import Tool
 
+from mcp_server.runtime_guard import LEASE_KEY, loading_tool
 from orchestrator.graph import OrchestratorState, build_skill_forge_graph, new_run, run_config
 from orchestrator.tool_architect import ToolArchitect
 from security_gate.ast_validator import (
@@ -29,6 +31,7 @@ from security_gate.ast_validator import (
     ALLOWED_SUBMODULES,
     BLOCKED_CALLS,
     BLOCKED_NAMES,
+    CapabilityLease,
     check_tool,
     find_entrypoint,
 )
@@ -47,7 +50,7 @@ def _guarded_import(name, globals=None, locals=None, fromlist=(), level=0):
     return builtins.__import__(name, globals, locals, fromlist, level)
 
 
-def _tool_builtins() -> dict:
+def _tool_builtins(lease: CapabilityLease) -> dict:
     """Python's builtins without the ones the security gate forbids.
 
     Should code get past the gate, eval, exec, open and free imports are still missing.
@@ -56,6 +59,7 @@ def _tool_builtins() -> dict:
         name: value for name, value in vars(builtins).items()
         if not name.startswith("__") and name not in BLOCKED_NAMES | BLOCKED_CALLS
     }
+    allowed[LEASE_KEY] = lease  # how the runtime guard recognises code of a forged tool
     allowed["__build_class__"] = builtins.__build_class__  # what a class statement calls
     allowed["__import__"] = _guarded_import
     # stdout carries the MCP protocol; a stray print() there would corrupt it.
@@ -93,31 +97,33 @@ class SkillForgeMCPServer:
             raise ValueError(f"Refusing to hot-load unsafe skill '{record.tool_name}': {violations}")
 
         with self._lock:
-            tool = self._build_tool(record)
+            tool = self._build_tool(record, validation.capability_lease)
             self.unload_skill(record.tool_name)
             self.mcp.local_provider.add_tool(tool)
             self._loaded[record.tool_name] = record
         return record.tool_name
 
-    def _build_tool(self, record: SkillRecord) -> Tool:
+    def _build_tool(self, record: SkillRecord, lease: CapabilityLease) -> Tool:
         """Run the skill's module and wrap its main function for FastMCP."""
         module_path = self.tools_dir / f"{record.tool_name}.py"
         module_name = f"synthesized_tools.{record.tool_name}"
         module = importlib.util.module_from_spec(
             importlib.util.spec_from_file_location(module_name, module_path)
         )
-        module.__dict__["__builtins__"] = _tool_builtins()
+        module.__dict__["__builtins__"] = _tool_builtins(lease)
+        # Run exactly the text that was validated. Importing the file instead could
+        # pick up stale bytecode or an edit made to it after the check.
+        code = compile(record.source_code, str(module_path), "exec")
 
         previous: ModuleType | None = sys.modules.get(module_name)
         sys.modules[module_name] = module
         try:
-            # Run exactly the text that was validated. Importing the file instead could
-            # pick up stale bytecode or an edit made to it after the check.
-            exec(compile(record.source_code, str(module_path), "exec"), module.__dict__)
-            fn = getattr(module, find_entrypoint(record.tool_name, record.source_code))
-            if not inspect.isfunction(fn):
-                fn = _as_function(fn)
-            tool = Tool.from_function(fn, name=record.tool_name, description=record.description)
+            with loading_tool(lease):
+                exec(code, module.__dict__)
+                fn = getattr(module, find_entrypoint(record.tool_name, record.source_code))
+                if not inspect.isfunction(fn):
+                    fn = _as_function(fn)
+                tool = Tool.from_function(fn, name=record.tool_name, description=record.description)
         except BaseException:
             if previous is None:
                 del sys.modules[module_name]

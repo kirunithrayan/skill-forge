@@ -1,6 +1,5 @@
-import docker
-
-from docker_sandbox.runner import SANDBOX_IMAGE, check_sandbox, run_in_sandbox
+from docker_sandbox.runner import check_sandbox, run_in_sandbox
+from tests.docker_check import assert_no_leftover_containers
 
 ADD_TOOL_CODE = """
 from pydantic import BaseModel
@@ -19,12 +18,6 @@ def noop() -> None:
 """
 
 
-def _assert_no_leftover_containers():
-    client = docker.from_env()
-    leftover = client.containers.list(all=True, filters={"ancestor": SANDBOX_IMAGE})
-    assert leftover == []
-
-
 def test_valid_tool_passes_hypothesis_fuzz_test():
     test_code = """
 from hypothesis import given, strategies as st
@@ -41,7 +34,7 @@ def test_add_is_commutative(a, b):
     assert result.passed
     assert result.exit_code == 0
     assert not result.timed_out
-    _assert_no_leftover_containers()
+    assert_no_leftover_containers()
 
 
 def test_failing_assertion_reports_clean_traceback():
@@ -55,7 +48,7 @@ def test_add_is_wrong_on_purpose():
     assert not result.passed
     assert result.exit_code != 0
     assert "assert" in result.stdout.lower()
-    _assert_no_leftover_containers()
+    assert_no_leftover_containers()
 
 
 def test_network_is_blocked_for_pure_compute_lease():
@@ -69,7 +62,7 @@ def test_outbound_request_is_unreachable():
 """
     result = run_in_sandbox(NOOP_TOOL_CODE, test_code, capability_lease="pure_compute")
     assert result.passed
-    _assert_no_leftover_containers()
+    assert_no_leftover_containers()
 
 
 def test_readonly_filesystem_blocks_writes():
@@ -86,7 +79,7 @@ def test_cannot_write_to_etc():
 """
     result = run_in_sandbox(NOOP_TOOL_CODE, test_code)
     assert result.passed
-    _assert_no_leftover_containers()
+    assert_no_leftover_containers()
 
 
 def test_timeout_kills_infinite_loop_with_no_leftover_containers():
@@ -98,7 +91,7 @@ def test_infinite_loop():
     result = run_in_sandbox(NOOP_TOOL_CODE, test_code, timeout_sec=3)
     assert result.timed_out
     assert not result.passed
-    _assert_no_leftover_containers()
+    assert_no_leftover_containers()
 
 
 def test_a_suite_where_every_test_is_skipped_is_not_a_pass():
@@ -106,4 +99,4 @@ def test_a_suite_where_every_test_is_skipped_is_not_a_pass():
     result = run_in_sandbox(NOOP_TOOL_CODE, "import pytest\n\n@pytest.mark.skip\ndef test_nothing():\n    assert False\n")
     assert result.exit_code == 0
     assert result.passed is False
-    _assert_no_leftover_containers()
+    assert_no_leftover_containers()

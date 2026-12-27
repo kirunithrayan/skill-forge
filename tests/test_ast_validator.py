@@ -423,3 +423,9 @@ def test_check_tool_rejects_unusable_names(tool_name, source):
 def test_check_tool_rejects_code_mcp_cannot_expose(source):
     result = check_tool("add", source)
     assert [v.rule for v in result.violations] == ["entrypoint"]
+
+
+def test_typed_dict_can_come_from_typing_extensions():
+    """pydantic refuses typing.TypedDict on Python 3.11 and tells the LLM to use this one."""
+    assert validate_source("from typing_extensions import TypedDict\n").is_valid
+    assert not validate_source("from typing_extensions import evaluate_forward_ref\n").is_valid
