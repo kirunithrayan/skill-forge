@@ -1,32 +1,28 @@
-# React + TypeScript + Vite
+# Skill Forge dashboard
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+The web page for the live demo: React 19, TypeScript and Vite, without any UI library.
 
-Currently, two official plugins are available:
+| Part of the page | File | What it does |
+|---|---|---|
+| Forge Runner | `src/components/ForgeRunner.tsx` | Starts a forge and shows every stage of the pipeline while it runs |
+| Skill Registry | `src/components/SkillTable.tsx` | Lists the saved tools; approve, inspect or unload them |
+| Code Inspector | `src/components/CodeInspector.tsx` | Shows the source code of one tool |
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+The logic is kept out of the components so that it can be tested without a browser:
 
-## React Compiler
+- `src/sse.ts` reads the event stream that the backend sends during a forge
+- `src/pipeline.ts` turns those events into what the page shows
+- `src/api.ts` talks to the backend and puts errors into words
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+## Commands
 
-## Expanding the Oxlint configuration
-
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `tsrs` and editing `.oxlintrc.json`:
-
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
+```bash
+npm install      # once
+npm run dev      # http://localhost:5173, needs the backend on port 8000
+npm test         # unit tests, needs Node 22.18 or newer
+npm run lint
+npm run build
 ```
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+In development, Vite forwards every `/api` request to the backend at `http://127.0.0.1:8000`
+(see `vite.config.ts`). How to start the backend is described in the [main README](../README.md).

@@ -44,21 +44,13 @@
   margin: 0 0 16px;
 }
 
-.dashboard-split {
-  display: grid;
-  grid-template-columns: 2fr 1fr;
-  gap: 24px;
-  align-items: start;
-}
-
-.dashboard-split > .panel {
-  min-width: 0;
-}
-
-@media (max-width: 900px) {
-  .dashboard-split {
-    grid-template-columns: 1fr;
-  }
+.connection-banner {
+  margin: 0 0 24px;
+  padding: 12px 16px;
+  background: var(--danger-bg);
+  border: 1px solid var(--danger-border);
+  border-radius: 6px;
+  color: var(--danger);
 }
 
 /* Forge Runner */
@@ -85,7 +77,7 @@
 }
 
 .forge-input-row button,
-.actions-cell button {
+.actions button {
   padding: 10px 16px;
   background: var(--accent);
   border: none;
@@ -105,7 +97,9 @@
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  margin-bottom: 16px;
+  margin: 0 0 16px;
+  padding: 0;
+  list-style: none;
 }
 
 .stage-pill {
@@ -115,19 +109,54 @@
   color: var(--text-dim);
   font-size: 13px;
   font-weight: 500;
-  transition: all 0.15s ease;
 }
 
-.stage-pill.reached {
+.stage-pill.running {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-bg);
+}
+
+.stage-pill.running::before {
+  content: '';
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: pulse 1s ease-in-out infinite alternate;
+}
+
+@keyframes pulse {
+  to {
+    opacity: 0.2;
+  }
+}
+
+.stage-pill.passed {
   border-color: var(--success);
   color: var(--success);
   background: var(--success-bg);
 }
 
-.stage-pill.active {
-  border-color: var(--accent);
-  color: var(--accent);
-  background: var(--accent-bg);
+.stage-pill.passed::before {
+  content: '✓ ';
+}
+
+.stage-pill.failed {
+  border-color: var(--danger);
+  color: var(--danger);
+  background: var(--danger-bg);
+}
+
+.stage-pill.failed::before {
+  content: '✕ ';
+}
+
+.stage-pill.skipped {
+  border-style: dashed;
+  text-decoration: line-through;
 }
 
 .forge-meta-row {
@@ -146,6 +175,7 @@
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.3px;
+  white-space: nowrap;
 }
 
 .badge-neutral {
@@ -177,18 +207,42 @@
   margin: 8px 0 0;
   padding: 12px 14px;
   background: var(--danger-bg);
-  border: 1px solid rgba(239, 90, 90, 0.35);
+  border: 1px solid var(--danger-border);
   border-radius: 6px;
   color: var(--danger);
   font-size: 13px;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
   max-height: 180px;
   overflow-y: auto;
 }
 
-.run-error {
-  color: var(--danger);
+.run-result {
   margin: 8px 0 0;
+}
+
+.link-button {
+  margin-left: 12px;
+  padding: 0;
+  background: none;
+  border: none;
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.failure-list {
+  margin: 16px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.failure-list li {
+  margin-top: 12px;
+}
+
+.failure-list p {
+  margin: 0;
+  color: var(--text-dim);
 }
 
 /* Skill Table */
@@ -219,13 +273,33 @@
   vertical-align: middle;
 }
 
+.name-cell {
+  min-width: 150px;
+  overflow-wrap: anywhere;
+}
+
 .description-cell {
-  max-width: 320px;
+  min-width: 180px;
   color: var(--text-dim);
 }
 
 .mono {
   font-family: var(--mono);
+}
+
+@media (max-width: 1000px) {
+  .skill-table th,
+  .skill-table td {
+    padding-inline: 5px;
+  }
+
+  .name-cell {
+    min-width: 90px;
+  }
+
+  .description-cell {
+    min-width: 110px;
+  }
 }
 
 .live-dot {
@@ -244,24 +318,31 @@
   background: var(--panel-border);
 }
 
-.actions-cell {
+.actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
 }
 
-.actions-cell button {
+@media (min-width: 1100px) {
+  .actions {
+    flex-wrap: nowrap;
+  }
+}
+
+.actions button {
   padding: 6px 10px;
   font-size: 12px;
   background: var(--panel-border);
   color: var(--text);
 }
 
-.actions-cell button.danger {
+.actions button.danger {
   background: var(--danger-bg);
   color: var(--danger);
 }
 
-.actions-cell button:disabled {
+.actions button:disabled {
   opacity: 0.4;
   cursor: not-allowed;
 }
@@ -272,11 +353,6 @@
 }
 
 /* Code Inspector */
-
-.code-inspector {
-  position: sticky;
-  top: 24px;
-}
 
 .inspector-subtitle {
   color: var(--text-dim);
@@ -289,7 +365,7 @@
   background: var(--bg);
   border: 1px solid var(--panel-border);
   border-radius: 6px;
-  max-height: 480px;
+  max-height: 70vh;
   overflow: auto;
   font-size: 13px;
   line-height: 1.6;

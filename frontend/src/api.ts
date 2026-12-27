@@ -1,60 +1,78 @@
-import type { ForgeEvent, Skill } from './types'
+import { readSseData } from './sse.ts'
+import type { ForgeEvent, Skill } from './types.ts'
+
+const BACKEND_DOWN = 'Cannot reach the backend. Is it running on port 8000?'
+const CONNECTION_LOST =
+  'Lost the connection to the backend. If it is still running, the forge may finish in the background.'
+
+// The backend sends something at least every 15 seconds, if only a keep-alive.
+const IDLE_TIMEOUT_MS = 40_000
+
+async function request(path: string, init?: RequestInit): Promise<Response> {
+  let response: Response
+  try {
+    response = await fetch(path, init)
+  } catch {
+    throw new Error(BACKEND_DOWN)
+  }
+  if (!response.ok) throw new Error(errorText(response.status, await response.text()))
+  return response
+}
+
+/** Turns an error response into a sentence for the user. */
+export function errorText(status: number, body: string): string {
+  try {
+    const detail: unknown = JSON.parse(body).detail
+    if (typeof detail === 'string') return detail
+    if (Array.isArray(detail)) return detail.map((problem) => problem.msg).join('; ')
+  } catch {
+    // Not JSON, so it does not come from one of our own endpoints.
+  }
+  if (body === 'Internal Server Error') {
+    return 'The backend ran into an internal error. Its terminal shows the details.'
+  }
+  // The dev server answers for a backend that is not there.
+  return status >= 500 ? BACKEND_DOWN : `The request failed (HTTP ${status}).`
+}
+
+export async function getArchitect(): Promise<string> {
+  return (await (await request('/api/health')).json()).architect
+}
 
 export async function getSkills(): Promise<Skill[]> {
-  const res = await fetch('/api/skills')
-  if (!res.ok) throw new Error('Failed to load skills')
-  return res.json()
+  return (await request('/api/skills')).json()
 }
 
-export async function approveSkill(toolName: string): Promise<Skill> {
-  const res = await fetch(`/api/skills/${encodeURIComponent(toolName)}/approve`, {
-    method: 'POST',
-  })
-  if (!res.ok) throw new Error('Failed to approve skill')
-  return res.json()
+/** Approves a skill and makes sure that it is live. */
+export async function approveSkill(toolName: string): Promise<void> {
+  await request(`/api/skills/${encodeURIComponent(toolName)}/approve`, { method: 'POST' })
 }
 
-export async function deleteSkill(
-  toolName: string,
-): Promise<{ tool_name: string; unloaded: boolean }> {
-  const res = await fetch(`/api/skills/${encodeURIComponent(toolName)}`, {
-    method: 'DELETE',
-  })
-  if (!res.ok) throw new Error('Failed to unload skill')
-  return res.json()
+export async function unloadSkill(toolName: string): Promise<void> {
+  await request(`/api/skills/${encodeURIComponent(toolName)}`, { method: 'DELETE' })
 }
 
 export async function streamForge(
   taskDescription: string,
+  forceNew: boolean,
   onEvent: (event: ForgeEvent) => void,
 ): Promise<void> {
-  const response = await fetch('/api/forge/stream', {
+  const response = await request('/api/forge/stream', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ task_description: taskDescription }),
+    body: JSON.stringify({ task_description: taskDescription, force_new: forceNew }),
   })
-  if (!response.ok || !response.body) {
-    throw new Error(`Forge request failed: ${response.status}`)
-  }
+  if (!response.body) throw new Error(CONNECTION_LOST)
 
-  const reader = response.body.getReader()
-  const decoder = new TextDecoder()
-  let buffer = ''
-
-  while (true) {
-    const { done, value } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true })
-
-    let boundary = buffer.indexOf('\n\n')
-    while (boundary !== -1) {
-      const chunk = buffer.slice(0, boundary)
-      buffer = buffer.slice(boundary + 2)
-      const line = chunk.startsWith('data: ') ? chunk.slice(6) : chunk
-      if (line.trim()) {
-        onEvent(JSON.parse(line) as ForgeEvent)
-      }
-      boundary = buffer.indexOf('\n\n')
+  let finished = false
+  try {
+    for await (const data of readSseData(response.body, IDLE_TIMEOUT_MS)) {
+      const event = JSON.parse(data) as ForgeEvent
+      onEvent(event)
+      finished = event.type === 'done'
     }
+  } catch {
+    // The stream broke off or went silent; `finished` tells whether that matters.
   }
+  if (!finished) throw new Error(CONNECTION_LOST)
 }

@@ -10,8 +10,9 @@
   --success-bg: rgba(62, 207, 142, 0.14);
   --warning: #f5a623;
   --warning-bg: rgba(245, 166, 35, 0.14);
-  --danger: #ef5a5a;
+  --danger: #f27474;
   --danger-bg: rgba(239, 90, 90, 0.14);
+  --danger-border: rgba(239, 90, 90, 0.35);
   --sans: system-ui, 'Segoe UI', Roboto, sans-serif;
   --mono: ui-monospace, 'SF Mono', Consolas, monospace;
 

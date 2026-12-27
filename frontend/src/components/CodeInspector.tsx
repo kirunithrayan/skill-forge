@@ -1,12 +1,21 @@
+import { useEffect, useRef } from 'react'
 import type { Skill } from '../types'
 
 interface CodeInspectorProps {
   skill: Skill | null
+  /** A new object for every click on "Inspect Code", even on the same tool. */
+  click: object | null
 }
 
-export function CodeInspector({ skill }: CodeInspectorProps) {
+export function CodeInspector({ skill, click }: CodeInspectorProps) {
+  const panel = useRef<HTMLElement>(null)
+
+  useEffect(() => {
+    if (click) panel.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }, [click])
+
   return (
-    <section className="panel code-inspector">
+    <section className="panel" ref={panel}>
       <h2>Code Inspector</h2>
       {skill ? (
         <>
