@@ -145,6 +145,38 @@ def test_last_usage_extracted_from_include_raw_response():
     }
 
 
+_BUNDLE_WITH_TYPO = _DUMMY_BUNDLE.model_copy(
+    # Flash-Lite really wrote this now and then.
+    update={"test_code": "from synthesized_tool import dummy_tool\n\ndef:\n    assert dummy_tool() == 1\n"}
+)
+
+
+def _model_answering(*bundles):
+    answers = iter(bundles)
+
+    class _Model(_RecordingChatModel):
+        def invoke(self, messages):
+            return super().invoke(messages) | {"parsed": next(answers)}
+
+    return _Model
+
+
+def test_code_with_a_typo_is_asked_for_again_within_the_same_attempt():
+    architect = ToolArchitect()
+    model = _model_answering(_BUNDLE_WITH_TYPO, _DUMMY_BUNDLE)
+    with patch("orchestrator.tool_architect.ChatGoogleGenerativeAI", model):
+        assert architect.synthesize("task") == _DUMMY_BUNDLE
+
+    # Both answers cost tokens.
+    assert architect.last_usage == {"input_tokens": 84, "output_tokens": 34, "model": FAST_MODEL}
+
+
+def test_a_second_typo_is_left_to_the_self_healing_loop():
+    model = _model_answering(_BUNDLE_WITH_TYPO, _BUNDLE_WITH_TYPO, _DUMMY_BUNDLE)
+    with patch("orchestrator.tool_architect.ChatGoogleGenerativeAI", model):
+        assert ToolArchitect().synthesize("task") == _BUNDLE_WITH_TYPO
+
+
 def _overloaded() -> GoogleAPIError:
     return GoogleAPIError(503, {"error": {"code": 503, "message": "high demand"}})
 

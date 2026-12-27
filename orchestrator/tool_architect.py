@@ -19,7 +19,7 @@ from langchain_google_genai.chat_models import (
 )
 from pydantic import BaseModel, Field
 
-from security_gate.ast_validator import ALLOWED_IMPORTS, BLOCKED_NAMES
+from security_gate.ast_validator import ALLOWED_IMPORTS, BLOCKED_NAMES, validate_source
 
 load_dotenv()
 
@@ -152,6 +152,15 @@ def _explain(exc: Exception) -> str:
     return text
 
 
+def _has_typo(bundle: SynthesizedToolBundle) -> bool:
+    """Is the tool or its test file not even valid Python?"""
+    return any(
+        violation.rule == "syntax_error"
+        for code in (bundle.tool_code, bundle.test_code)
+        for violation in validate_source(code).violations
+    )
+
+
 class ToolArchitect:
     def __init__(self) -> None:
         self.last_usage: dict = dict(NO_TOKENS)
@@ -191,6 +200,14 @@ class ToolArchitect:
             max_retries=TRIES[model_name],  # counts the first try, too
         )
         structured_llm = llm.with_structured_output(SynthesizedToolBundle, include_raw=True)
+        bundle = self._ask(structured_llm, messages, model_name)
+        if _has_typo(bundle):
+            # About 1 answer in 15 has a line like "def:". Asking again takes 5 seconds;
+            # finding out in the sandbox and using up an attempt takes up to 40.
+            bundle = self._ask(structured_llm, messages, model_name)
+        return bundle
+
+    def _ask(self, structured_llm, messages: list, model_name: str) -> SynthesizedToolBundle:
         result = structured_llm.invoke(messages)
 
         # include_raw=True returns {"raw": AIMessage, "parsed": ..., "parsing_error": ...}
@@ -208,8 +225,8 @@ class ToolArchitect:
             usage = {}
 
         self.last_usage = {
-            "input_tokens": usage.get("input_tokens", 0),
-            "output_tokens": usage.get("output_tokens", 0),
+            "input_tokens": self.last_usage["input_tokens"] + usage.get("input_tokens", 0),
+            "output_tokens": self.last_usage["output_tokens"] + usage.get("output_tokens", 0),
             "model": model_name,
         }
         return bundle

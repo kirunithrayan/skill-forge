@@ -7,7 +7,7 @@
       "runtimeArgs": [
         "docker",
         "-c",
-        "/home/kiru/Documents/agentic/.venv/bin/uvicorn api.app:app --host 127.0.0.1 --port 8000"
+        ".venv/bin/uvicorn api.app:app --host 127.0.0.1 --port 8000"
       ],
       "port": 8000
     },
@@ -17,7 +17,7 @@
       "runtimeArgs": [
         "docker",
         "-c",
-        "SKILL_FORGE_ARCHITECT=offline /home/kiru/Documents/agentic/.venv/bin/uvicorn api.app:app --host 127.0.0.1 --port 8000"
+        "SKILL_FORGE_ARCHITECT=offline .venv/bin/uvicorn api.app:app --host 127.0.0.1 --port 8000"
       ],
       "port": 8000
     },
