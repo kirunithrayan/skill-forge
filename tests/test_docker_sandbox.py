@@ -1,6 +1,6 @@
 import docker
 
-from docker_sandbox.runner import SANDBOX_IMAGE, run_in_sandbox
+from docker_sandbox.runner import SANDBOX_IMAGE, check_sandbox, run_in_sandbox
 
 ADD_TOOL_CODE = """
 from pydantic import BaseModel
@@ -98,4 +98,12 @@ def test_infinite_loop():
     result = run_in_sandbox(NOOP_TOOL_CODE, test_code, timeout_sec=3)
     assert result.timed_out
     assert not result.passed
+    _assert_no_leftover_containers()
+
+
+def test_a_suite_where_every_test_is_skipped_is_not_a_pass():
+    check_sandbox()  # must not raise: Docker and the image are available
+    result = run_in_sandbox(NOOP_TOOL_CODE, "import pytest\n\n@pytest.mark.skip\ndef test_nothing():\n    assert False\n")
+    assert result.exit_code == 0
+    assert result.passed is False
     _assert_no_leftover_containers()

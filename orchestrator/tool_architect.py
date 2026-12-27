@@ -36,6 +36,8 @@ ESCALATION_TIMEOUT_S = 25
 # would fail on the fallback model too, so it is raised as is.
 MODEL_UNAVAILABLE_ERRORS = (GoogleAPIError, GoogleRateLimitError, httpx.TimeoutException)
 
+NO_TOKENS = {"input_tokens": 0, "output_tokens": 0, "model": None}
+
 
 class SynthesizedToolBundle(BaseModel):
     tool_name: str = Field(
@@ -76,13 +78,27 @@ Given a natural-language task description, generate a SynthesizedToolBundle:
    with edge-case unit tests, and at least one Hypothesis property test decorated with
    @given(...) and @settings(max_examples=25, deadline=None).
 
-Hard constraints on both tool_code and test_code:
+Hard constraints on tool_code. A security gate rejects any violation:
 - Only import from this exact allowlist: {allowed}
-- Never call or reference: {forbidden}
+- Never use these names, not even for a parameter or field (write open_price, not open):
+  {forbidden}
+- Use only the public functions and classes of a module (json.loads(...) or
+  `from json import loads`). Never store a module in a variable or pass it to a function.
+- No attributes such as __dict__, __globals__, __subclasses__ or __code__.
+- Build text with f-strings. Call .format() only on a string literal.
 - No local file I/O (no open(), no reading/writing files) and no other unsafe system access.
+- tool_name must be a valid snake_case Python identifier and must match the main function's name.
+- The main function takes ordinary named parameters with type hints: built-in types, Enums or
+  Pydantic models. No *args, no **kwargs, no positional-only parameters.
+- Every other function in the module starts with an underscore.
 - Handle empty, None, or malformed inputs gracefully — raise a clear ValueError or return a
   sensible default rather than letting the function crash uncaught.
-- tool_name must be a valid snake_case Python identifier and must match the main function's name.
+
+Constraints on test_code:
+- Besides the modules above it may import only pytest, hypothesis and synthesized_tool.
+- No files and no real network calls (test an httpx tool with pytest's monkeypatch).
+- The whole suite must finish within a few seconds on a slow machine.
+- Only assert behaviour that the task description and the docstring promise.
 """
 
 
@@ -91,7 +107,7 @@ def _user_prompt(
     prior_code: str | None,
     error_feedback: str | None,
 ) -> str:
-    if prior_code is None and error_feedback is None:
+    if prior_code is None:
         return f"Task: {task_description}"
     return f"""Task: {task_description}
 
@@ -110,7 +126,7 @@ Fix the code so it satisfies the task and passes validation. Do not repeat the s
 
 class ToolArchitect:
     def __init__(self) -> None:
-        self.last_usage: dict = {"input_tokens": 0, "output_tokens": 0, "model": None}
+        self.last_usage: dict = dict(NO_TOKENS)
 
     def synthesize(
         self,
@@ -119,6 +135,7 @@ class ToolArchitect:
         prior_code: str | None = None,
         error_feedback: str | None = None,
     ) -> SynthesizedToolBundle:
+        self.last_usage = dict(NO_TOKENS)  # so a failed call doesn't report the previous one's tokens
         messages = [
             ("system", _system_prompt()),
             ("human", _user_prompt(task_description, prior_code, error_feedback)),

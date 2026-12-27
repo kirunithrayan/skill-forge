@@ -3,35 +3,71 @@
 Wires the 5-stage architecture into a cyclic state machine: semantic skill
 lookup, cold-start synthesis via the Tool Architect, the deterministic AST
 security gate, the ephemeral Docker sandbox, and hot-registry commit. A
-failure at the security gate or sandbox feeds its exact violation or
-traceback back into synthesis for up to `max_attempts` total tries before
-the run terminates as failed.
+failure at any stage after lookup uses up one attempt and feeds its exact
+violation or traceback back into synthesis, for up to `max_attempts` total
+tries before the run terminates as failed.
 """
 
 import uuid
-from typing import Any, Literal, TypedDict
+from typing import Any, Callable, Literal, TypedDict
 
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 
-from docker_sandbox.runner import run_in_sandbox
+from docker_sandbox.runner import SandboxUnavailableError, run_in_sandbox
 from orchestrator.tool_architect import SynthesizedToolBundle, ToolArchitect
-from security_gate.ast_validator import validate_source
+from security_gate.ast_validator import check_tool
 from skill_registry.memory import SkillRecord, SkillRegistry
+
+MAX_ATTEMPTS = 3
 
 
 class OrchestratorState(TypedDict):
     task_description: str
+    force_new: bool  # skip the lookup and build a new tool even if one matches
     execution_mode: Literal["pending", "warm_start", "cold_start"]
     matched_skill: SkillRecord | None
+    match_score: float | None
     attempt: int
     max_attempts: int
     bundle: SynthesizedToolBundle | None
     audit_result: Any
     sandbox_result: Any
-    error_feedback: str | None
+    error_feedback: str | None  # why the latest stage failed, None if it passed
+    # The last code that failed a check and the full report on it: what the
+    # architect gets to repair. Survives a network error in between.
+    failed_bundle: SynthesizedToolBundle | None
+    failure_report: str | None
     status: Literal["running", "succeeded", "failed"]
     registered_skill: SkillRecord | None
+
+
+def new_run(
+    task_description: str, max_attempts: int = MAX_ATTEMPTS, force_new: bool = False
+) -> OrchestratorState:
+    """The state every forge run starts from."""
+    return {
+        "task_description": task_description,
+        "force_new": force_new,
+        "execution_mode": "pending",
+        "matched_skill": None,
+        "match_score": None,
+        "attempt": 1,
+        "max_attempts": max_attempts,
+        "bundle": None,
+        "audit_result": None,
+        "sandbox_result": None,
+        "error_feedback": None,
+        "failed_bundle": None,
+        "failure_report": None,
+        "status": "running",
+        "registered_skill": None,
+    }
+
+
+def run_config(thread_id: str, max_attempts: int = MAX_ATTEMPTS) -> dict:
+    # Four stages per attempt plus lookup and fail; LangGraph stops at 25 steps by default.
+    return {"configurable": {"thread_id": thread_id}, "recursion_limit": 4 * max_attempts + 10}
 
 
 def _format_audit_feedback(audit_result: Any) -> str:
@@ -46,6 +82,12 @@ def _format_sandbox_feedback(sandbox_result: Any) -> str:
         f"Sandbox execution failed (exit_code={sandbox_result.exit_code}, "
         f"timed_out={sandbox_result.timed_out})"
     ]
+    if sandbox_result.timed_out:
+        lines.append("The tests took too long. Use faster code and fewer or smaller test inputs.")
+    elif sandbox_result.exit_code == 137:
+        lines.append("The process was killed, most likely because it used more than 256 MB of memory.")
+    elif sandbox_result.exit_code == 0:
+        lines.append("No test ran. The test suite needs at least one test that is not skipped.")
     if sandbox_result.stdout:
         lines.append(f"stdout:\n{sandbox_result.stdout}")
     if sandbox_result.stderr:
@@ -53,76 +95,95 @@ def _format_sandbox_feedback(sandbox_result: Any) -> str:
     return "\n".join(lines)
 
 
-def build_skill_forge_graph(registry: SkillRegistry, architect: ToolArchitect):
+def _use_up_attempt(state: OrchestratorState, feedback: str) -> dict:
+    """The attempt failed: move on to the next one, or end the run after the last."""
+    if state["attempt"] < state["max_attempts"]:
+        return {"error_feedback": feedback, "attempt": state["attempt"] + 1}
+    return {"error_feedback": feedback, "status": "failed"}
+
+
+def _reject(state: OrchestratorState, feedback: str) -> dict:
+    """The generated code failed a check: hand it back for repair."""
+    bundle = state["bundle"]
+    # The mistake is often in the test file, so the architect must see that too.
+    report = f"{feedback}\n\nThe test_code of that attempt was:\n\n```python\n{bundle.test_code}\n```"
+    return {"failed_bundle": bundle, "failure_report": report, **_use_up_attempt(state, feedback)}
+
+
+def build_skill_forge_graph(
+    registry: SkillRegistry,
+    architect: ToolArchitect,
+    commit: Callable[[SkillRecord], Any] | None = None,
+):
+    """Compile the pipeline. `commit` publishes a finished skill (default: save it in the registry)."""
+    commit = commit or registry.register_skill
+
     def lookup_node(state: OrchestratorState) -> dict:
-        match = registry.lookup_skill(state["task_description"])
-        if match is not None:
-            return {
-                "execution_mode": "warm_start",
-                "matched_skill": match.skill,
-                "status": "succeeded",
-            }
-        return {"execution_mode": "cold_start", "attempt": 1}
+        match = None if state["force_new"] else registry.lookup_skill(state["task_description"])
+        # Rebuild rather than reuse a saved tool that today's security gate would refuse.
+        if match is None or not check_tool(match.skill.tool_name, match.skill.source_code).is_valid:
+            return {"execution_mode": "cold_start", "attempt": 1}
+        return {
+            "execution_mode": "warm_start",
+            "matched_skill": match.skill,
+            "match_score": match.score,
+            "status": "succeeded",
+        }
 
     def synthesize_node(state: OrchestratorState) -> dict:
-        prior_bundle = state.get("bundle")
+        failed_bundle = state["failed_bundle"]
         try:
             bundle = architect.synthesize(
                 state["task_description"],
                 attempt=state["attempt"],
-                prior_code=prior_bundle.tool_code if prior_bundle else None,
-                error_feedback=state.get("error_feedback"),
+                prior_code=failed_bundle.tool_code if failed_bundle else None,
+                error_feedback=state["failure_report"],
             )
         except Exception as exc:
-            # Transient provider failures (rate limits, server overload, a
-            # malformed/unparseable response) shouldn't crash the whole run -
-            # treat them as a failed attempt so the same retry/escalation
-            # path used for AST and sandbox failures handles this too.
-            return {
-                "bundle": None,
-                "error_feedback": f"Tool Architect call failed: {exc}",
-                "attempt": state["attempt"] + 1,
-            }
+            # Provider failures (rate limit, overload, unparseable response) use up
+            # an attempt like any other failure instead of crashing the run.
+            return {"bundle": None, **_use_up_attempt(state, f"Tool Architect call failed: {exc}")}
         return {"bundle": bundle, "error_feedback": None}
 
     def security_gate_node(state: OrchestratorState) -> dict:
-        result = validate_source(state["bundle"].tool_code)
+        bundle = state["bundle"]
+        result = check_tool(bundle.tool_name, bundle.tool_code)
         if result.is_valid:
             return {"audit_result": result, "error_feedback": None}
-        return {
-            "audit_result": result,
-            "error_feedback": _format_audit_feedback(result),
-            "attempt": state["attempt"] + 1,
-        }
+        return {"audit_result": result, **_reject(state, _format_audit_feedback(result))}
 
     def sandbox_node(state: OrchestratorState) -> dict:
         bundle = state["bundle"]
-        result = run_in_sandbox(
-            bundle.tool_code,
-            bundle.test_code,
-            capability_lease=state["audit_result"].capability_lease,
-        )
+        try:
+            result = run_in_sandbox(
+                bundle.tool_code,
+                bundle.test_code,
+                capability_lease=state["audit_result"].capability_lease,
+            )
+        except SandboxUnavailableError as exc:
+            # New code cannot fix a missing Docker, so don't spend attempts on it.
+            return {"error_feedback": str(exc), "status": "failed"}
         if result.passed:
             return {"sandbox_result": result, "error_feedback": None}
-        return {
-            "sandbox_result": result,
-            "error_feedback": _format_sandbox_feedback(result),
-            "attempt": state["attempt"] + 1,
-        }
+        return {"sandbox_result": result, **_reject(state, _format_sandbox_feedback(result))}
 
     def register_node(state: OrchestratorState) -> dict:
         bundle = state["bundle"]
+        tool_name = registry.free_name(bundle.tool_name, bundle.description)
         record = SkillRecord(
             skill_id=str(uuid.uuid4()),
-            tool_name=bundle.tool_name,
+            tool_name=tool_name,
             description=bundle.description,
             source_code=bundle.tool_code,
-            file_path=f"synthesized_tools/{bundle.tool_name}.py",
+            file_path=f"synthesized_tools/{tool_name}.py",
             capability_lease=state["audit_result"].capability_lease,
             approved=False,
         )
-        registry.register_skill(record)
-        return {"registered_skill": record, "status": "succeeded"}
+        try:
+            commit(record)
+        except Exception as exc:
+            return _reject(state, f"The tool passed its tests but could not be registered: {exc}")
+        return {"registered_skill": record, "status": "succeeded", "error_feedback": None}
 
     def fail_node(state: OrchestratorState) -> dict:
         return {"status": "failed"}
@@ -130,20 +191,10 @@ def build_skill_forge_graph(registry: SkillRegistry, architect: ToolArchitect):
     def route_after_lookup(state: OrchestratorState) -> Literal["warm_start", "cold_start"]:
         return state["execution_mode"]
 
-    def route_after_synthesize(state: OrchestratorState) -> Literal["ok", "retry", "failed"]:
-        if state.get("bundle") is not None:
-            return "ok"
-        return "retry" if state["attempt"] <= state["max_attempts"] else "failed"
-
-    def route_after_gate(state: OrchestratorState) -> Literal["passed", "retry", "failed"]:
-        if state["audit_result"].is_valid:
+    def route_after_stage(state: OrchestratorState) -> Literal["passed", "retry", "failed"]:
+        if state["error_feedback"] is None:
             return "passed"
-        return "retry" if state["attempt"] <= state["max_attempts"] else "failed"
-
-    def route_after_sandbox(state: OrchestratorState) -> Literal["passed", "retry", "failed"]:
-        if state["sandbox_result"].passed:
-            return "passed"
-        return "retry" if state["attempt"] <= state["max_attempts"] else "failed"
+        return "failed" if state["status"] == "failed" else "retry"
 
     graph = StateGraph(OrchestratorState)
     graph.add_node("lookup", lookup_node)
@@ -159,22 +210,17 @@ def build_skill_forge_graph(registry: SkillRegistry, architect: ToolArchitect):
         route_after_lookup,
         {"warm_start": END, "cold_start": "synthesize"},
     )
-    graph.add_conditional_edges(
-        "synthesize",
-        route_after_synthesize,
-        {"ok": "security_gate", "retry": "synthesize", "failed": "fail"},
-    )
-    graph.add_conditional_edges(
-        "security_gate",
-        route_after_gate,
-        {"passed": "sandbox", "retry": "synthesize", "failed": "fail"},
-    )
-    graph.add_conditional_edges(
-        "sandbox",
-        route_after_sandbox,
-        {"passed": "register", "retry": "synthesize", "failed": "fail"},
-    )
-    graph.add_edge("register", END)
+    for stage, next_stage in [
+        ("synthesize", "security_gate"),
+        ("security_gate", "sandbox"),
+        ("sandbox", "register"),
+        ("register", END),
+    ]:
+        graph.add_conditional_edges(
+            stage,
+            route_after_stage,
+            {"passed": next_stage, "retry": "synthesize", "failed": "fail"},
+        )
     graph.add_edge("fail", END)
 
     return graph.compile(checkpointer=MemorySaver())
@@ -184,28 +230,15 @@ def run_skill_forge(
     task_description: str,
     registry: SkillRegistry | None = None,
     architect: ToolArchitect | None = None,
-    max_attempts: int = 3,
+    max_attempts: int = MAX_ATTEMPTS,
     thread_id: str = "default",
+    commit: Callable[[SkillRecord], Any] | None = None,
+    force_new: bool = False,
 ) -> OrchestratorState:
     registry = registry or SkillRegistry()
     architect = architect or ToolArchitect()
-    compiled = build_skill_forge_graph(registry, architect)
-
-    initial_state: OrchestratorState = {
-        "task_description": task_description,
-        "execution_mode": "pending",
-        "matched_skill": None,
-        "attempt": 1,
-        "max_attempts": max_attempts,
-        "bundle": None,
-        "audit_result": None,
-        "sandbox_result": None,
-        "error_feedback": None,
-        "status": "running",
-        "registered_skill": None,
-    }
-
+    compiled = build_skill_forge_graph(registry, architect, commit)
     return compiled.invoke(
-        initial_state,
-        config={"configurable": {"thread_id": thread_id}},
+        new_run(task_description, max_attempts, force_new),
+        config=run_config(thread_id, max_attempts),
     )

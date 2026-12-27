@@ -1,6 +1,9 @@
 import json
 
-from benchmarks.eval_suite import EvalHarness, _TASK_IMPLS, load_tasks
+import pytest
+
+from benchmarks.dry_run_architect import DryRunArchitect, load_tasks
+from benchmarks.eval_suite import EvalHarness
 
 
 def test_tasks_json_schema_and_category_counts():
@@ -30,19 +33,17 @@ def test_tasks_json_schema_and_category_counts():
         assert isinstance(task["payload"], str) and task["payload"]
 
 
-def test_dry_run_implementations_cover_every_cold_start_task():
-    tasks = load_tasks()
-    cold_descriptions = {t["description"] for t in tasks if t["category"] == "cold_start"}
-    impl_descriptions = set(_TASK_IMPLS.keys())
+def test_dry_run_architect_knows_every_cold_start_task():
+    for task in load_tasks():
+        if task["category"] == "cold_start":
+            bundle = DryRunArchitect().synthesize(task["description"], attempt=2)
+            assert bundle.tool_name == task["tool_name"]
+            assert f"def {task['tool_name']}(" in bundle.tool_code
 
-    assert cold_descriptions == impl_descriptions, (
-        f"missing: {cold_descriptions - impl_descriptions}, "
-        f"orphaned: {impl_descriptions - cold_descriptions}"
-    )
 
-    by_description = {t["description"]: t for t in tasks if t["category"] == "cold_start"}
-    for description, impl in _TASK_IMPLS.items():
-        assert impl["tool_name"] == by_description[description]["tool_name"]
+def test_dry_run_architect_explains_an_unknown_task():
+    with pytest.raises(ValueError, match="Offline mode only knows the 20 tasks"):
+        DryRunArchitect().synthesize("Book me a flight to Paris")
 
 
 def test_dry_run_representative_subset_produces_clean_artifacts(tmp_path):

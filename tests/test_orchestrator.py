@@ -211,7 +211,8 @@ def test_synthesize_exception_retry_heals_to_attempt_two():
     assert len(architect.calls) == 2
     assert architect.calls[0]["attempt"] == 1
     assert architect.calls[1]["attempt"] == 2
-    assert "503" in architect.calls[1]["error_feedback"]
+    # The outage says nothing about the code, so it must not be shown to the LLM as feedback.
+    assert architect.calls[1]["error_feedback"] is None
     _assert_no_leftover_containers()
 
 

@@ -7,15 +7,16 @@ approve forged skills (the HITL gate), and unload them live.
 
 import os
 import uuid
+from typing import Annotated, Iterator
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import EventSourceResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, StringConstraints
 from starlette.concurrency import iterate_in_threadpool
 
 from mcp_server.server import SkillForgeMCPServer
-from orchestrator.graph import build_skill_forge_graph
+from orchestrator.graph import new_run, run_config
 from skill_registry.memory import SkillRecord, SkillRegistry
 
 ALLOWED_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"]
@@ -24,22 +25,27 @@ ALLOWED_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"]
 # DryRunArchitect (no network, no API key). Everything else -- AST gate, Docker
 # sandbox, Qdrant memory, hot-load -- still runs for real. It only knows the
 # benchmark task descriptions in benchmarks/tasks.json.
-ARCHITECT_MODE = os.environ.get("SKILL_FORGE_ARCHITECT", "gemini").lower()
+ARCHITECT_MODE = os.environ.get("SKILL_FORGE_ARCHITECT", "gemini").strip().lower()
 
 
 def _default_server() -> SkillForgeMCPServer:
     if ARCHITECT_MODE == "offline":
-        from benchmarks.eval_suite import DryRunArchitect
+        from benchmarks.dry_run_architect import DryRunArchitect
 
         # Separate memory so offline-built skills never mix with live Gemini ones.
         return SkillForgeMCPServer(
             SkillRegistry("qdrant_storage_offline"), architect=DryRunArchitect()
         )
-    return SkillForgeMCPServer(SkillRegistry())
+    if ARCHITECT_MODE == "gemini":
+        return SkillForgeMCPServer(SkillRegistry())
+    raise ValueError(f"SKILL_FORGE_ARCHITECT must be 'gemini' or 'offline', not '{ARCHITECT_MODE}'")
 
 
 class ForgeRequest(BaseModel):
-    task_description: str
+    task_description: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)
+    ]
+    force_new: bool = False  # build a new tool even if a saved one matches
 
 
 def _skill_payload(server: SkillForgeMCPServer, record: SkillRecord) -> dict:
@@ -54,10 +60,56 @@ def _skill_payload(server: SkillForgeMCPServer, record: SkillRecord) -> dict:
     }
 
 
-def _find_skill(server: SkillForgeMCPServer, tool_name: str) -> SkillRecord | None:
-    return next(
-        (s for s in server.registry.list_skills() if s.tool_name == tool_name), None
-    )
+def _forge_events(server: SkillForgeMCPServer, req: ForgeRequest) -> Iterator[dict]:
+    """Run the pipeline and describe every step of it as an event for the dashboard."""
+    state = new_run(req.task_description, force_new=req.force_new)
+    skill, loaded = None, False
+    try:
+        # "tasks" announces a stage before it runs, "updates" reports what it changed.
+        for kind, chunk in server.build_graph().stream(
+            state, config=run_config(str(uuid.uuid4())), stream_mode=["tasks", "updates"]
+        ):
+            if kind == "tasks":
+                if "input" in chunk and chunk["name"] != "fail":
+                    yield {
+                        "type": "stage_started",
+                        "node": chunk["name"],
+                        "attempt": state["attempt"],
+                        "max_attempts": state["max_attempts"],
+                    }
+                continue
+
+            for node, changes in chunk.items():
+                attempt = state["attempt"]  # a failed stage already counts up to the next one
+                state = {**state, **changes}
+                yield {
+                    "type": "stage",
+                    "node": node,
+                    "execution_mode": state["execution_mode"],
+                    "attempt": attempt,
+                    "max_attempts": state["max_attempts"],
+                    "error_feedback": state["error_feedback"],
+                }
+
+        if state["status"] == "succeeded":
+            skill = state["registered_skill"] or state["matched_skill"]
+            if not server.is_live(skill.tool_name):  # a reused skill may have been unloaded
+                server.hot_load_skill(skill)
+            loaded = True
+    except Exception as exc:
+        state = {**state, "status": "failed", "error_feedback": f"Unexpected error: {exc}"}
+
+    yield {
+        "type": "done",
+        "status": state["status"],
+        "execution_mode": state["execution_mode"],
+        "tool_name": skill.tool_name if loaded else None,
+        "match_score": state["match_score"],
+        "attempt": state["attempt"],
+        "max_attempts": state["max_attempts"],
+        "loaded": loaded,
+        "error_feedback": state["error_feedback"],
+    }
 
 
 def create_app(server: SkillForgeMCPServer | None = None) -> FastAPI:
@@ -83,13 +135,15 @@ def create_app(server: SkillForgeMCPServer | None = None) -> FastAPI:
 
     @app.post("/api/skills/{tool_name}/approve")
     def approve_skill(tool_name: str) -> dict:
-        approved = server.registry.approve_skill(tool_name)
-        if not approved:
+        record = server.registry.get_skill(tool_name)
+        if record is None:
             raise HTTPException(status_code=404, detail=f"Skill '{tool_name}' not found")
-
-        record = _find_skill(server, tool_name)
-        server.hot_load_skill(record)
-        return _skill_payload(server, record)
+        try:
+            server.hot_load_skill(record)
+        except Exception as exc:
+            raise HTTPException(status_code=409, detail=f"'{tool_name}' cannot be loaded: {exc}") from exc
+        server.registry.approve_skill(tool_name)
+        return _skill_payload(server, server.registry.get_skill(tool_name))
 
     @app.delete("/api/skills/{tool_name}")
     def delete_skill(tool_name: str) -> dict:
@@ -98,67 +152,20 @@ def create_app(server: SkillForgeMCPServer | None = None) -> FastAPI:
 
     @app.post("/api/forge/stream", response_class=EventSourceResponse)
     async def forge_stream(req: ForgeRequest):
-        compiled = build_skill_forge_graph(server.registry, server.architect)
-        initial_state = {
-            "task_description": req.task_description,
-            "execution_mode": "pending",
-            "matched_skill": None,
-            "attempt": 1,
-            "max_attempts": 3,
-            "bundle": None,
-            "audit_result": None,
-            "sandbox_result": None,
-            "error_feedback": None,
-            "status": "running",
-            "registered_skill": None,
-        }
-        current_state = dict(initial_state)
-        thread_id = str(uuid.uuid4())
-
-        try:
-            # The graph is synchronous (LLM call, Docker run). Step it in a worker
-            # thread so the event loop keeps serving /api/skills etc. mid-forge.
-            updates = compiled.stream(
-                initial_state,
-                config={"configurable": {"thread_id": thread_id}},
-                stream_mode="updates",
-            )
-            async for update in iterate_in_threadpool(updates):
-                for node_name, partial in update.items():
-                    current_state.update(partial)
-                    yield {
-                        "type": "stage",
-                        "node": node_name,
-                        "execution_mode": current_state.get("execution_mode"),
-                        "attempt": current_state.get("attempt"),
-                        "error_feedback": current_state.get("error_feedback"),
-                    }
-
-            skill = current_state.get("registered_skill") or current_state.get("matched_skill")
-            loaded = False
-            tool_name = None
-            if current_state.get("status") == "succeeded" and skill is not None:
-                server.hot_load_skill(skill)
-                loaded = True
-                tool_name = skill.tool_name
-        except Exception as exc:
-            current_state["status"] = "failed"
-            current_state["error_feedback"] = f"Unexpected error: {exc}"
-            skill = None
-            loaded = False
-            tool_name = None
-
-        yield {
-            "type": "done",
-            "status": current_state.get("status"),
-            "execution_mode": current_state.get("execution_mode"),
-            "tool_name": tool_name,
-            "attempt": current_state.get("attempt"),
-            "loaded": loaded,
-            "error_feedback": current_state.get("error_feedback"),
-        }
+        # The graph is synchronous (LLM call, Docker run). Step it in a worker
+        # thread so the event loop keeps serving /api/skills etc. mid-forge.
+        async for event in iterate_in_threadpool(_forge_events(server, req)):
+            yield event
 
     return app
 
 
-app = create_app()
+def __getattr__(name: str) -> FastAPI:
+    """Build `app` when uvicorn asks for it (api.app:app), not when a test imports this file.
+
+    Opening the real skill memory locks it, so a plain import must not do that.
+    """
+    if name != "app":
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    globals()["app"] = create_app()
+    return globals()["app"]
