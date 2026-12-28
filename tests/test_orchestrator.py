@@ -1,10 +1,11 @@
 import os
 import uuid
+from unittest.mock import Mock
 
 import pytest
 
 from orchestrator.graph import run_skill_forge
-from orchestrator.tool_architect import SynthesizedToolBundle, ToolArchitect
+from orchestrator.tool_architect import HopelessError, SynthesizedToolBundle, ToolArchitect
 from skill_registry.memory import SkillRecord, SkillRegistry
 from tests.helpers import assert_no_leftover_containers
 
@@ -224,6 +225,15 @@ def test_synthesize_exception_on_every_attempt_terminates_as_failed():
     assert result["status"] == "failed"
     assert len(architect.calls) == 3
     assert result["registered_skill"] is None
+
+
+def test_an_error_that_another_attempt_cannot_fix_ends_the_run_at_once():
+    architect = Mock()
+    architect.synthesize.side_effect = HopelessError("Google does not accept the API key.")
+    result = run_skill_forge("add two integers", registry=SkillRegistry(":memory:"), architect=architect)
+    assert (result["status"], result["attempt"]) == ("failed", 1)
+    assert "does not accept the API key" in result["error_feedback"]
+    architect.synthesize.assert_called_once()
 
 
 def test_max_attempts_exhausted_terminates_as_failed():

@@ -40,10 +40,10 @@ WARM = "Convert a whole number between 1 and 3999 into its Roman numeral form."
 Check = tuple[str, bool, str]
 
 
-def forge(client: TestClient, task: str) -> tuple[dict, str]:
+def forge(client: TestClient, task: str, force_new: bool = False) -> tuple[dict, str]:
     """Forge one tool; returns the final event and a short description of the run."""
     start = time.perf_counter()
-    response = client.post("/api/forge/stream", json={"task_description": task})
+    response = client.post("/api/forge/stream", json={"task_description": task, "force_new": force_new})
     seconds = time.perf_counter() - start
     done = [json.loads(line[5:]) for line in response.text.splitlines() if line.startswith("data:")][-1]
 
@@ -67,6 +67,11 @@ def play_demo(client: TestClient, live: bool) -> Iterator[Check]:
     done, detail = forge(client, WARM)
     reused = done["loaded"] and done["execution_mode"] == "warm_start" and done["tool_name"] == tool
     yield "3. the same task in other words reuses the tool", reused, detail
+
+    done, detail = forge(client, WARM, force_new=True)
+    rebuilt = done["loaded"] and done["execution_mode"] == "cold_start"
+    yield "   'Build a new tool instead' builds one", rebuilt, detail
+    tool = done["tool_name"] or tool
 
     approved = client.post(f"/api/skills/{tool}/approve").is_success
     unloaded = client.delete(f"/api/skills/{tool}").json()["unloaded"]

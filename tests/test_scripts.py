@@ -37,7 +37,7 @@ def test_demo_check_rehearses_the_whole_demo_and_leaves_nothing_behind(tmp_path)
     tools_before = sorted((ROOT / "synthesized_tools").iterdir())
     result = _run("demo_check.py", cwd=tmp_path)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout.count("PASS  ") == 5
+    assert result.stdout.count("PASS  ") == 6
     assert result.stdout.rstrip().endswith("READY")
     assert sorted((ROOT / "synthesized_tools").iterdir()) == tools_before
 

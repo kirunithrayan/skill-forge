@@ -15,7 +15,7 @@ import json
 import re
 from pathlib import Path
 
-from orchestrator.tool_architect import NO_TOKENS, SynthesizedToolBundle
+from orchestrator.tool_architect import NO_TOKENS, HopelessError, SynthesizedToolBundle
 
 TASKS_PATH = Path(__file__).parent / "tasks.json"
 TOOLS_DIR = Path(__file__).parent / "dry_run_tools"
@@ -35,10 +35,13 @@ class DryRunArchitect:
 
     def __init__(self) -> None:
         self.last_usage: dict = dict(NO_TOKENS)
-        self._tasks = {
-            _key(task["description"]): task
-            for task in load_tasks() if task["category"] == "cold_start"
-        }
+        tasks = load_tasks()
+        cold = {task["task_id"]: task for task in tasks if task["category"] == "cold_start"}
+        self._tasks = {_key(task["description"]): task for task in cold.values()}
+        # The reworded tasks, too: in the demo, "Build a new tool instead" asks for one of them.
+        self._tasks.update(
+            (_key(task["description"]), cold[task["paraphrase_of"]]) for task in tasks if "paraphrase_of" in task
+        )
 
     def synthesize(
         self,
@@ -50,7 +53,7 @@ class DryRunArchitect:
         self.last_usage = dict(NO_TOKENS)
         task = self._tasks.get(_key(task_description))
         if task is None:
-            raise ValueError(
+            raise HopelessError(
                 "Offline mode only knows the 20 tasks in benchmarks/tasks.json. "
                 f"Paste one of those descriptions; this one is not among them: {task_description!r}"
             )

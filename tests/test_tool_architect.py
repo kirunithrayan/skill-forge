@@ -19,6 +19,7 @@ from orchestrator.tool_architect import (
     ESCALATION_MODEL,
     FAST_MODEL,
     ArchitectError,
+    HopelessError,
     SynthesizedToolBundle,
     ToolArchitect,
 )
@@ -230,7 +231,7 @@ def test_both_models_unavailable_raises_for_the_orchestrator_to_handle():
 def test_bad_api_key_does_not_trigger_fallback():
     model = _failing_model({ESCALATION_MODEL: GoogleAuthenticationError("401 API key not valid")})
     with patch("orchestrator.tool_architect.ChatGoogleGenerativeAI", model):
-        with pytest.raises(ArchitectError, match="Check GOOGLE_API_KEY"):
+        with pytest.raises(HopelessError, match="Check GOOGLE_API_KEY"):
             ToolArchitect().synthesize("task", attempt=2)
 
     assert len(_RecordingChatModel.instances) == 1

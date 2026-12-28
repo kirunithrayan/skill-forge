@@ -47,6 +47,10 @@ class ArchitectError(RuntimeError):
     """The LLM could not be asked. The message says why, in words for the dashboard."""
 
 
+class HopelessError(ArchitectError):
+    """The same, but another attempt would fail for the same reason."""
+
+
 class SynthesizedToolBundle(BaseModel):
     tool_name: str = Field(
         description="A valid snake_case Python identifier matching the main function's name."
@@ -137,8 +141,6 @@ Fix the code so it satisfies the task and passes validation. Do not repeat the s
 def _explain(exc: Exception) -> str:
     """Google's own error texts are JSON of up to a page, or just "[Errno -2]"."""
     kind, text = type(exc).__name__, str(exc)
-    if "API key" in text:
-        return "Google does not accept the API key. Check GOOGLE_API_KEY in the file .env."
     if isinstance(exc, GoogleRateLimitError):
         if "PerDay" in text:
             return "Today's free Gemini quota is used up. Use offline mode until it is renewed."
@@ -189,6 +191,10 @@ class ToolArchitect:
                 pass  # overloaded, too slow or not reachable
             return self._call(models[1], messages)
         except Exception as exc:
+            if "API key" in str(exc):
+                raise HopelessError(
+                    "Google does not accept the API key. Check GOOGLE_API_KEY in the file .env."
+                ) from exc
             raise ArchitectError(_explain(exc)) from exc
 
     def _call(self, model_name: str, messages: list) -> SynthesizedToolBundle:

@@ -116,8 +116,8 @@ The benchmark results are in `docs/figures/results_dry_vs_live.png`.
 
 ## Offline mode — tasks it knows
 
-Offline mode knows exactly the 20 tasks in `benchmarks/tasks.json`; paste the
-`description` text. Some more good ones:
+Offline mode knows exactly the 20 tasks in `benchmarks/tasks.json` (and five of them in other
+words); paste the `description` text. Some more good ones:
 
 - Slugifies a text string into a lowercase, hyphen-separated, URL-safe slug.
 - Checks whether two strings are anagrams of each other, ignoring case and whitespace.

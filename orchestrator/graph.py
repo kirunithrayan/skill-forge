@@ -18,7 +18,7 @@ from langgraph.graph import END, START, StateGraph
 from pydantic import StringConstraints
 
 from docker_sandbox.runner import SandboxUnavailableError, run_in_sandbox
-from orchestrator.tool_architect import SynthesizedToolBundle, ToolArchitect
+from orchestrator.tool_architect import HopelessError, SynthesizedToolBundle, ToolArchitect
 from security_gate.ast_validator import check_tool, find_entrypoint
 from skill_registry.memory import SkillRecord, SkillRegistry
 
@@ -169,6 +169,8 @@ def build_skill_forge_graph(
                 prior_code=failed_bundle.tool_code if failed_bundle else None,
                 error_feedback=state["failure_report"],
             )
+        except HopelessError as exc:
+            return {"bundle": None, "error_feedback": f"Tool Architect call failed: {exc}", "status": "failed"}
         except Exception as exc:
             # Provider failures (rate limit, overload, unparseable response) use up
             # an attempt like any other failure instead of crashing the run.

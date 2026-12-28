@@ -6,6 +6,7 @@ import pytest
 from benchmarks.dry_run_architect import DryRunArchitect, load_tasks
 from benchmarks.eval_suite import EvalHarness
 from docker_sandbox.runner import run_in_sandbox
+from orchestrator.tool_architect import HopelessError
 
 
 def test_tasks_json_schema_and_category_counts():
@@ -43,8 +44,13 @@ def test_dry_run_architect_knows_every_cold_start_task():
             assert f"def {task['tool_name']}(" in bundle.tool_code
 
 
+def test_dry_run_architect_knows_the_reworded_tasks():
+    bundle = DryRunArchitect().synthesize("Convert a whole number between 1 and 3999 into its Roman numeral form.")
+    assert bundle.tool_name == "int_to_roman"
+
+
 def test_dry_run_architect_explains_an_unknown_task():
-    with pytest.raises(ValueError, match="Offline mode only knows the 20 tasks"):
+    with pytest.raises(HopelessError, match="Offline mode only knows the 20 tasks"):
         DryRunArchitect().synthesize("Book me a flight to Paris")
 
 
