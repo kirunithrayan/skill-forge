@@ -1,12 +1,13 @@
 import { useState } from 'react'
-import { streamForge } from '../api'
+import { BACKEND_DOWN, streamForge } from '../api'
 import { applyEvent, describeResult, finalError, NEW_RUN, STAGE_LABELS, STAGES } from '../pipeline'
 
 interface ForgeRunnerProps {
   onForgeComplete: () => void
+  isDisconnected: boolean
 }
 
-export function ForgeRunner({ onForgeComplete }: ForgeRunnerProps) {
+export function ForgeRunner({ onForgeComplete, isDisconnected }: ForgeRunnerProps) {
   const [taskDescription, setTaskDescription] = useState('')
   const [lastTask, setLastTask] = useState('')
   const [isRunning, setIsRunning] = useState(false)
@@ -31,7 +32,9 @@ export function ForgeRunner({ onForgeComplete }: ForgeRunnerProps) {
   }
 
   const { result } = run
-  const error = connectionError ?? finalError(run)
+  // The backend is back, so the page must not go on saying that it cannot be reached.
+  const isOutdated = connectionError === BACKEND_DOWN && !isDisconnected
+  const error = (isOutdated ? null : connectionError) ?? finalError(run)
 
   return (
     <section className="panel">

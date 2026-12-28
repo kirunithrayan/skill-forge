@@ -1,9 +1,8 @@
 import { readSseData } from './sse.ts'
 import type { ForgeEvent, Skill } from './types.ts'
 
-const BACKEND_DOWN = 'Cannot reach the backend. Is it running on port 8000?'
-const CONNECTION_LOST =
-  'Lost the connection to the backend. If it is still running, the forge may finish in the background.'
+export const BACKEND_DOWN = 'Cannot reach the backend. Is it running on port 8000?'
+const CONNECTION_LOST = 'Lost the connection to the backend, so this forge was stopped. Start it again.'
 
 // The backend sends something at least every 15 seconds, if only a keep-alive.
 const IDLE_TIMEOUT_MS = 40_000

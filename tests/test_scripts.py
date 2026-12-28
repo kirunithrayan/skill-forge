@@ -53,6 +53,17 @@ def test_show_attacks_checks_any_other_file(tmp_path):
     assert "ALLOWED" in _run("show_attacks.py", "harmless.py", cwd=tmp_path).stdout
 
 
+def test_show_attacks_goes_on_after_a_file_it_cannot_read(tmp_path):
+    (tmp_path / "latin.py").write_bytes(b"x = '\xe9'\n")
+    (tmp_path / "notepad.py").write_bytes(b"\xef\xbb\xbfdef f(x: int) -> int:\n    return x\n")
+    (tmp_path / "late.py").write_text("\n\nimport os\n")
+    output = _run("show_attacks.py", "typo.py", "latin.py", "notepad.py", "late.py", cwd=tmp_path).stdout
+    assert output.count("cannot be read") == 2
+    assert output.count("ALLOWED") == 1  # the invisible mark that Notepad adds is no attack
+    lines = output.split("--- late.py\n\n")[1].splitlines()
+    assert lines[2].strip() == "import os" and "line 3" in output  # the number fits the code on the screen
+
+
 def test_figures_use_the_numbers_of_the_report(tmp_path):
     report = tmp_path / "REPORT.md"
     report.write_text(DRY_RUN_REPORT)

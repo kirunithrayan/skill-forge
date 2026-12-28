@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useState } from 'react'
 import './App.css'
-import { approveSkill, getArchitect, getSkills, unloadSkill } from './api'
+import { approveSkill, BACKEND_DOWN, getArchitect, getSkills, unloadSkill } from './api'
 import { CodeInspector } from './components/CodeInspector'
 import { ForgeRunner } from './components/ForgeRunner'
 import { SkillTable } from './components/SkillTable'
 import type { Skill } from './types'
 
-const RETRY_MS = 3000
+const REFRESH_MS = 3000
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -32,14 +32,14 @@ function App() {
     [],
   )
 
-  // Load at the start. While the backend is away, keep trying until it is back.
-  const isDisconnected = loadError !== null
+  // Keep asking: the backend may be restarted in the other mode, or another tab may forge a tool.
   useEffect(() => {
     refresh()
-    if (!isDisconnected) return
-    const timer = setInterval(refresh, RETRY_MS)
+    const timer = setInterval(refresh, REFRESH_MS)
     return () => clearInterval(timer)
-  }, [refresh, isDisconnected])
+  }, [refresh])
+
+  const isDisconnected = loadError !== null
 
   const act = async (action: (skill: Skill) => Promise<void>, skill: Skill) => {
     setActionError(null)
@@ -71,11 +71,13 @@ function App() {
         </p>
       )}
 
-      <ForgeRunner onForgeComplete={refresh} />
+      <ForgeRunner onForgeComplete={refresh} isDisconnected={isDisconnected} />
 
       <section className="panel">
         <h2>Skill Registry</h2>
-        {actionError && <pre className="error-box">{actionError}</pre>}
+        {actionError && (isDisconnected || actionError !== BACKEND_DOWN) && (
+          <pre className="error-box">{actionError}</pre>
+        )}
         {skills ? (
           <SkillTable
             skills={skills}

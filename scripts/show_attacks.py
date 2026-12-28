@@ -15,7 +15,7 @@ from security_gate.ast_validator import validate_source
 
 def show(title: str, code: str) -> None:
     print(f"--- {title}\n")
-    print("\n".join(f"    {line}" for line in code.strip().splitlines()))
+    print("\n".join(f"    {line}" for line in code.rstrip().splitlines()))
     result = validate_source(code)
     print(f"\n{'ALLOWED' if result.is_valid else 'BLOCKED'}")
     for violation in result.violations:
@@ -26,7 +26,12 @@ def show(title: str, code: str) -> None:
 def main() -> None:
     if len(sys.argv) > 1:
         for name in sys.argv[1:]:
-            show(name, Path(name).read_text(encoding="utf-8"))
+            try:
+                code = Path(name).read_text(encoding="utf-8-sig")  # -sig: Notepad may add an invisible mark
+            except (OSError, UnicodeDecodeError) as exc:
+                print(f"--- {name}\n\nThis file cannot be read: {exc}\n")
+                continue
+            show(name, code)
         return
     for task in load_tasks():
         if task["category"] == "adversarial":
