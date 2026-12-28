@@ -11,6 +11,10 @@ them to find candidates and then asks `mismatch` about each one. It compares wor
      "Average of a list" does not ask for a weighted_average.
   3. Both go in the same direction.
      Celsius to Fahrenheit is not Fahrenheit to Celsius.
+  4. Both give the same kind of answer: a number, yes or no, or the things themselves.
+     "How many prime factors" does not ask for the prime factors.
+  5. Both take the same kind of input.
+     A tool that splits a list cannot split a text.
 
 When in doubt the tool does not fit: building a new one costs some seconds, the wrong
 one gives wrong answers.
@@ -22,7 +26,7 @@ import re
 # Words that mean the same in a request, one group per line.
 SYNONYMS = """
 integer int whole number
-text string sentence phrase message paragraph
+text string message
 convert change turn transform translate parse read format
 generate create make produce
 validate valid verify check
@@ -43,6 +47,9 @@ lowercase lower
 url link
 file document
 ip ipv
+multiply multiplication
+frequent frequency
+kmh kph
 matrix matrices
 """
 
@@ -75,13 +82,18 @@ want need how like have used able going equivalent equal similar according up du
 """.split())
 
 ARTICLES = {"a", "an", "the", "each", "every", "any", "given"}
+LIST_WORDS = {"list", "lists", "array", "arrays"}
+TEXT_WORDS = {"string", "strings", "text", "texts", "sentence", "sentences"}
+
+# Before these, "how many" asks for an amount ("how many days until Christmas"), not for a count.
+AMOUNTS = "days|weeks|months|years|hours|minutes|seconds"
 
 
 def _stem(word: str) -> str:
     """'encodes', 'encoded' and 'encoding' -> 'encod'."""
     if len(word) > 4:
         word = re.sub(r"ies$", "y", word)
-    return re.sub(r"(?<=\w{3})(ation|ate|age|ing|ize|ify|ly|er|ed|e|s)+$", "", word)
+    return re.sub(r"(?<=\w{3})(ation|ator|ion|ate|age|ing|ize|ify|ly|er|ed|e|s)+$", "", word)
 
 
 _SYNONYM_GROUP = {
@@ -93,7 +105,7 @@ def _same(a: str, b: str) -> bool:
     """Is it the same word, another form of it, or a synonym?"""
     if a.isdigit() or b.isdigit():
         return a == b
-    if len(os.path.commonprefix([a, b])) >= 7:  # multiply, multiplication
+    if len(os.path.commonprefix([a, b])) >= 8:  # subtract, subtraction
         return True
     a, b = _stem(a), _stem(b)
     return a == b or (a in _SYNONYM_GROUP and _SYNONYM_GROUP[a] == _SYNONYM_GROUP.get(b))
@@ -112,9 +124,21 @@ def _words(text: str) -> list[str]:
     text = text.lower().replace("'", "").replace("_", " ").replace("->", " to ")
     text = re.sub(r"^.*?\b(tool|function|program|script) (that|which|to|for)\b", "", text)  # "I need a tool that"
     text = re.sub(r"^given (.*?), ", r"\1 to ", text)  # "Given A, calculate B" is A to B
-    text = re.sub(r"\b(a|one|two|this) words?\b", r"\1 text", text)  # as an input, a word is a short text
+    # As an input, these are just texts: "reverse a word", "count the vowels in my sentence".
+    text = re.sub(r"\b(a|one|two|this|given) (word|sentence|phrase|paragraph)s?\b", r"\1 text", text)
+    text = re.sub(r"\b(the|my) (sentence|phrase|paragraph)\b", r"\1 text", text)
     text = re.sub(r"\b(\d+)(st|nd|rd|th)\b", r"\1", text)
-    return re.findall(r"[a-z]+|\d+", text)
+    return re.findall(r"[a-z]+|\d+", _spell_out(text))
+
+
+def _spell_out(text: str) -> str:
+    """British spelling, and short forms that would fall apart into letters: m/s, dd/mm/yyyy, "c to f"."""
+    text = text.replace("metre", "meter").replace("litre", "liter").replace("colour", "color")
+    text = text.replace("km/h", "kmh").replace("m/s", "mps").replace("weekday", "week day")
+    text = re.sub(r"\b[dmy]+([/.-])[dmy]+\1[dmy]+\b", lambda date: re.sub(r"\W", "", date[0]), text)
+    if re.search(r"\b[cf] (to|into|in) [cf]\b", text):
+        text = re.sub(r"\bf\b", "fahrenheit", re.sub(r"\bc\b", "celsius", text))
+    return text
 
 
 def _important(words: list[str]) -> list[str]:
@@ -123,6 +147,8 @@ def _important(words: list[str]) -> list[str]:
 
 def _is_example_value(number: str, request: str, tool: list[str]) -> bool:
     """The 30 of "convert 30 degrees" is an input. The 4 of "IPv4" or "ISBN-13" is part of a name."""
+    if re.search(rf"\b{number}(st|nd|rd|th)? (most|least|(?!interest)\w+est)\b", request.lower()):
+        return bool({"n", "nth", "k", "kth", "top"} & set(tool))  # "2nd largest", "the 3 longest words"
     return not any(w.isdigit() for w in tool) and not re.search(
         rf"[a-z]-?{number}|{number}-?(?!st\b|nd\b|rd\b|th\b)[a-z]", request.lower()
     )
@@ -173,6 +199,13 @@ def _other_direction(request: list[str], tool_text: list[str]) -> bool:
     if tool is None:
         return False
     goes_in, comes_out, clarity = tool
+
+    # "The distance with speed and time" asks for something that a speed calculator takes in.
+    at = next((i for i, w in enumerate(request) if w in ("with", "using")), 0)
+    wanted = _important(request[:at])
+    if "from" in tool_text and wanted and all(_is_in(w, goes_in) and not _is_in(w, comes_out) for w in wanted):
+        return True
+
     if asked is not None:
         turned_out = [w for w in asked[0] if _is_in(w, comes_out)]
         turned_in = [w for w in asked[1] if _is_in(w, goes_in)]
@@ -184,17 +217,65 @@ def _other_direction(request: list[str], tool_text: list[str]) -> bool:
             return False
         if any(_is_in(w, goes_in) for w in asked[0]) and any(_is_in(w, comes_out) for w in asked[1]):
             return False
+
+    # "30 Celsius in Fahrenheit"
+    at = next((i for i, w in enumerate(request[:-1]) if w == "in" and request[i + 1] not in ARTICLES), None)
+    if clarity == "explicit" and at is not None:
+        before, after = _important(request[:at]), _important(request[at + 1:])
+        if any(_is_in(w, goes_in) for w in before) and any(_is_in(w, comes_out) for w in after):
+            return False
+
     # "Celsius Fahrenheit converter" names both sides, but not which way round.
     return clarity == "explicit" and all(
         any(w not in UNIMPORTANT and _is_in(w, request) for w in side) for side in (goes_in, comes_out)
     )
 
 
+def _other_answer(request: str, tool_name: str, description: str, built_for: str) -> str | None:
+    """A number, yes or no, or the things themselves: does the request want something else?"""
+    request, description = request.lower(), description.lower()
+    about = f"{tool_name.replace('_', ' ')} {description} {built_for.lower()}"
+
+    wants_count = re.search(rf"\bhow many (?!{AMOUNTS})", request) or re.match(
+        rf"((count|get|find|calculate|compute|determine|return|what is|the|total) )*number of (?!{AMOUNTS})", request
+    )
+    counts = re.search(r"\bcount|\btotal\b|\bnumber of\b|\bhow (many|often)\b", about)
+    converts = (_conversion(_words(description)) or ("", "", ""))[2] == "explicit"  # "how many miles are 10 km"
+    if wants_count and not counts and not converts:
+        return "the request wants to know how many"
+
+    wants_list = re.match(r"\W*(list|(get|make|create|return|show) (me )?(a|the) list)\b", request)
+    if wants_list and re.match(r"\w+ (the )?(total )?number of\b", description):
+        return "the request wants a list, not a number"
+
+    yes_or_no = re.match(r"(is|has|check|validate|verify)_", tool_name) or re.match(
+        r"(checks?|tests?|determines?) (whether|if)\b|(validates?|verifies)\b", description
+    )
+    wants_thing = re.match(r"\W*(calculate|compute|find|get|list|extract|create|generate|make)\b", request)
+    if yes_or_no and wants_thing and not re.search(r"\b(if|whether)\b", request):
+        return "the tool only answers yes or no"
+    return None
+
+
+def _other_input(asked: list[str], tool: list[str]) -> str | None:
+    """A text, a list, two numbers, or each thing on its own: does the request start from something else?"""
+    for given, taken in ((LIST_WORDS, TEXT_WORDS), (TEXT_WORDS, LIST_WORDS)):
+        if given & set(asked) and not taken & set(asked) and taken & set(tool) and not given & set(tool):
+            return "the tool works on something else"
+    if "two" in tool and not LIST_WORDS & set(tool) and (LIST_WORDS | {"several"}) & set(asked):
+        return "the tool only takes two"
+    for verb, one_by_one in zip(asked, asked[1:]):
+        if verb in ("reverse", "sort", "shuffle", "count", "sum") and one_by_one in ("each", "every"):
+            if not {"each", "every", "all", "any"} & set(tool):
+                return "the request wants it for each one"
+    return None
+
+
 def mismatch(request: str, tool_name: str, description: str, built_for: str = "") -> str | None:
     """Why the tool does not fit the request, or None if it does. `built_for`: the request it was built for."""
-    asked, described = _words(request), _words(description)
+    asked, described, first_asked = _words(request), _words(description), _words(built_for)
     name = _words(tool_name)
-    tool = name + described + _words(built_for)
+    tool = name + described + first_asked
     for word in _important(asked):
         if not _is_known(word, tool) and not (word.isdigit() and _is_example_value(word, request, tool)):
             return f"the tool does not know '{word}'"
@@ -204,6 +285,10 @@ def mismatch(request: str, tool_name: str, description: str, built_for: str = ""
         if _is_known(word, described) and not _is_known(word, asked + ["count"] * bool(counts)):
             return f"the request does not mention '{word}'"
 
-    if _other_direction(asked, described) or _other_direction(asked, name):
+    reads_and_writes = {"parse", "format"}  # synonyms for a date, but not if both are about JSON
+    if any(_other_direction(asked, text) for text in (described, name, first_asked)) or (
+        reads_and_writes & set(asked) and reads_and_writes & set(name) and not reads_and_writes & set(asked) & set(tool)
+    ):
         return "it works in the other direction"
-    return None
+
+    return _other_answer(request, tool_name, description, built_for) or _other_input(asked, tool)

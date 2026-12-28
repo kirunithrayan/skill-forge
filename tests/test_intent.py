@@ -100,3 +100,53 @@ def test_unusual_requests_are_no_problem(text):
     for tool, description in TOOLS.items():
         assert mismatch(text, tool, description) is None or json.dumps(mismatch(text, tool, description))
     mismatch("convert celsius to fahrenheit", "x", text)
+
+
+# --- Found by an independent review: (tool, description, built for, request) -----------
+
+LARGEST = ("find_max", "Finds the largest number in a list of numbers.", "largest number in a list")
+SPEED = ("kmh_to_ms", "Converts a speed from kilometers per hour to meters per second.", "km/h to m/s")
+DATES = ("convert_date_format", "Converts a date string from DD/MM/YYYY format to YYYY-MM-DD format.",
+         "convert a date from dd/mm/yyyy to yyyy-mm-dd")
+FACTORS = ("prime_factors", "Computes the prime factors of a given integer.", "prime factors of a number")
+DAYS = ("days_between_dates", "Calculates the number of days between two dates.", "days between two dates")
+PRIME = ("is_prime", "Checks whether a given integer is a prime number.", "check if a number is prime")
+CHUNKS = ("chunk_list", "Splits a list into chunks of a given size.", "split a list into chunks")
+GCD = ("gcd", "Computes the greatest common divisor of two integers.", "greatest common divisor of two numbers")
+REVERSE = ("reverse_words", "Reverses the order of the words in a sentence.", "reverse the words in a sentence")
+AVERAGE_SPEED = ("calculate_speed", "Calculates the average speed from distance and time.",
+                 "calculate speed from distance and time")
+
+
+@pytest.mark.parametrize("tool, request_text", [
+    (LARGEST, "2nd largest number in a list"),
+    (LARGEST, "find the 3 largest numbers in a list"),
+    (SPEED, "m/s to km/h"),
+    (DATES, "convert a date from yyyy-mm-dd to dd/mm/yyyy"),
+    (AVERAGE_SPEED, "calculate the distance with speed and time"),
+    (FACTORS, "how many prime factors does a number have"),
+    (DAYS, "list all days between two dates"),
+    (PRIME, "find prime numbers"),
+    (CHUNKS, "split a string into chunks"),
+    (GCD, "greatest common divisor of a list of numbers"),
+    (REVERSE, "reverse each word in a sentence"),
+])
+def test_another_kind_of_job_is_refused(tool, request_text):
+    assert mismatch(request_text, *tool) is not None
+
+
+@pytest.mark.parametrize("tool, request_text", [
+    (LARGEST, "largest of 5 numbers"),
+    (SPEED, "100 km/h in m/s"),
+    (DATES, "change a date from dd/mm/yyyy to yyyy-mm-dd"),
+    (AVERAGE_SPEED, "calculate the speed with distance and time"),
+    (DAYS, "how many days are between two dates"),
+    (PRIME, "find out if a number is prime"),
+    (GCD, "gcd of 12 and 18"),
+    (("degrees_to_radians", "Converts an angle from degrees to radians.", ""), "180 degrees in radians"),
+    (("km_to_miles", "Converts a distance from kilometers to miles.", ""), "convert kilometres to miles"),
+    (("count_sentences", "Counts the number of sentences in a text.", ""), "how many sentences are in a text"),
+    (("generate_uuid", "Generates a random UUID.", ""), "uuid generator"),
+])
+def test_the_same_job_in_other_words_still_fits(tool, request_text):
+    assert mismatch(request_text, *tool) is None
