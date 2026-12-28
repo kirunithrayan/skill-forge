@@ -85,6 +85,7 @@ milliseconds and costs no tokens."* The page shows how good the match was.
 If someone asks why there is a second check: *"To the vector search, 'Celsius to Fahrenheit' and
 'Fahrenheit to Celsius' look almost the same. The second check notices the direction."*
 If someone asks what happens when the memory is wrong: click **Build a new tool instead**.
+The old tool stays, and the new one is saved next to it as `int_to_roman_2`.
 
 ## 4. Human in the loop
 

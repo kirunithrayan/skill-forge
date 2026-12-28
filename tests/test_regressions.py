@@ -293,6 +293,14 @@ def test_an_approval_counts_for_the_code_that_was_read(server, registry, monkeyp
     assert web.post("/api/skills/calc/approve", params={"skill_id": current["skill_id"]}).json()["approved"] is True
 
 
+def test_a_saved_tool_with_an_unusable_schema_is_described_again(registry, server, monkeypatch):
+    """Otherwise a client would refuse the whole list of tools."""
+    pretend_docker(monkeypatch)
+    registry.register_skill(_calc("+", parameters={"type": "array"}, output_schema={"type": "object"}))
+    server.sync_from_registry()
+    assert server._live["calc"].parameters["type"] == "object"
+
+
 def test_half_an_emoji_in_a_docstring_reaches_no_client(server, monkeypatch):
     """It cannot be sent as UTF-8, so the MCP server would end with an error."""
     pretend_docker(monkeypatch)

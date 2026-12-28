@@ -15,7 +15,7 @@ function messageOf(error: unknown): string {
 function App() {
   const [architect, setArchitect] = useState<string | null>(null)
   const [skills, setSkills] = useState<Skill[] | null>(null) // null: not loaded yet
-  const [inspected, setInspected] = useState<{ toolName: string } | null>(null)
+  const [inspected, setInspected] = useState<Skill | null>(null) // the version that was opened
   const [loadError, setLoadError] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
 
@@ -51,6 +51,11 @@ function App() {
     await refresh()
   }
 
+  const current = skills?.find((skill) => skill.tool_name === inspected?.tool_name)
+
+  // An approval counts for the code that was read. If the tool was rebuilt since then, the backend refuses it.
+  const versionRead = (skill: Skill) => (inspected?.tool_name === skill.tool_name ? inspected : skill)
+
   return (
     <div className="dashboard">
       <header className="dashboard-header">
@@ -81,9 +86,9 @@ function App() {
         {skills ? (
           <SkillTable
             skills={skills}
-            onApprove={(skill) => act(approveSkill, skill)}
+            onApprove={(skill) => act(approveSkill, versionRead(skill))}
             onUnload={(skill) => act(unloadSkill, skill)}
-            onInspect={(skill) => setInspected({ toolName: skill.tool_name })}
+            onInspect={(skill) => setInspected({ ...skill })} // a new object for every click
           />
         ) : (
           <p className="empty-state">Waiting for the backend…</p>
@@ -91,7 +96,8 @@ function App() {
       </section>
 
       <CodeInspector
-        skill={skills?.find((skill) => skill.tool_name === inspected?.toolName) ?? null}
+        skill={current && inspected}
+        isOutdated={current?.skill_id !== inspected?.skill_id}
         click={inspected}
       />
     </div>

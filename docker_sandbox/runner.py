@@ -234,6 +234,17 @@ def _ask_tool(tool_code: str, capability_lease: str, timeout_sec: int, request: 
     return answer
 
 
+def usable_schemas(*schemas: dict | None) -> bool:
+    """Schemas come out of the sandbox, so the tool may have written anything into them.
+
+    One that refers to an address outside of itself would make an MCP client open that address.
+    And a client that finds one schema of another type than "object" refuses all tools.
+    """
+    return all(isinstance(schema, dict) and schema.get("type") == "object" for schema in schemas) and not re.search(
+        r'"\$ref": "(?!#)', json.dumps(schemas)
+    )
+
+
 def describe_tool(
     tool_code: str, function_name: str, capability_lease: str, timeout_sec: int = TIMEOUT_SEC
 ) -> tuple[dict, dict]:
@@ -241,13 +252,7 @@ def describe_tool(
     request = {"function": function_name}
     answer = _ask_tool(tool_code, capability_lease, timeout_sec, request, {"parameters", "output_schema"})
     schemas = answer["parameters"], answer["output_schema"]
-    # Whatever leaves the sandbox was written by the tool. A schema that refers to an
-    # address outside of itself would make an MCP client open that address, and a client
-    # that finds one schema of another type refuses the whole list of tools.
-    if (
-        not all(isinstance(schema, dict) and schema.get("type") == "object" for schema in schemas)
-        or re.search(r'"\$ref": "(?!#)', json.dumps(schemas))
-    ):
+    if not usable_schemas(*schemas):
         raise ToolFailedError("its arguments or its result cannot be described to an MCP client")
     return schemas
 

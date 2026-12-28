@@ -147,6 +147,8 @@ def test_another_kind_of_job_is_refused(tool, request_text):
     (("km_to_miles", "Converts a distance from kilometers to miles.", ""), "convert kilometres to miles"),
     (("count_sentences", "Counts the number of sentences in a text.", ""), "how many sentences are in a text"),
     (("generate_uuid", "Generates a random UUID.", ""), "uuid generator"),
+    (("check_password_strength", "Rates the strength of a password from 0 to 4.", ""), "calculate the strength of a password"),
+    (("text_similarity", "Calculates how similar two texts are.", ""), "similarity of two texts"),
 ])
 def test_the_same_job_in_other_words_still_fits(tool, request_text):
     assert mismatch(request_text, *tool) is None

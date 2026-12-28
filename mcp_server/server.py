@@ -24,7 +24,7 @@ from fastmcp.tools import Tool
 from fastmcp.tools.base import ToolResult
 from pydantic import Field
 
-from docker_sandbox.runner import SandboxUnavailableError, ToolFailedError, call_tool, describe_tool
+from docker_sandbox.runner import SandboxUnavailableError, ToolFailedError, call_tool, describe_tool, usable_schemas
 from orchestrator.graph import OrchestratorState, TaskDescription, build_skill_forge_graph, new_run, run_config
 from orchestrator.tool_architect import ToolArchitect
 from security_gate.ast_validator import check_tool, find_entrypoint
@@ -85,7 +85,7 @@ class SkillForgeMCPServer:
 
         function = find_entrypoint(record.function or record.tool_name, record.source_code)
         parameters, output_schema = record.parameters, record.output_schema
-        if parameters is None or output_schema is None:  # a new tool; a saved one knows them already
+        if not usable_schemas(parameters, output_schema):  # a new tool; a saved one knows them already
             parameters, output_schema = describe_tool(record.source_code, function, validation.capability_lease)
 
         return ForgedTool(

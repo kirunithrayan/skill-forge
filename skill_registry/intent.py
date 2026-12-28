@@ -49,6 +49,7 @@ file document
 ip ipv
 multiply multiplication
 frequent frequency
+similar similarity
 kmh kph
 matrix matrices
 """
@@ -248,7 +249,7 @@ def _other_answer(request: str, tool_name: str, description: str, built_for: str
     if wants_list and re.match(r"\w+ (the )?(total )?number of\b", description):
         return "the request wants a list, not a number"
 
-    yes_or_no = re.match(r"(is|has|check|validate|verify)_", tool_name) or re.match(
+    yes_or_no = re.match(r"(is|has|validate|verify)_", tool_name) or re.match(
         r"(checks?|tests?|determines?) (whether|if)\b|(validates?|verifies)\b", description
     )
     wants_thing = re.match(r"\W*(calculate|compute|find|get|list|extract|create|generate|make)\b", request)

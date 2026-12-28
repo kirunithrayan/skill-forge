@@ -14,9 +14,10 @@ import functools
 import inspect
 import json
 import os
+from contextlib import suppress
 from typing import Any, Callable, get_type_hints
 
-from pydantic import TypeAdapter, ValidationError
+from pydantic import TypeAdapter
 from pydantic_core import to_jsonable_python
 from typing_extensions import TypedDict
 
@@ -38,14 +39,30 @@ def load(function_name: str) -> Callable:
     return call
 
 
+def return_type(function: Callable) -> Any:
+    return get_type_hints(function, include_extras=True).get("return", Any)
+
+
 def describe(function: Callable) -> dict:
     """The JSON schemas that tell an MCP client how to use the tool."""
-    returns = get_type_hints(function, include_extras=True).get("return", Any)
-    answer = TypedDict("answer", {"result": returns})
+    answer = TypedDict("answer", {"result": return_type(function)})
     return {
         "parameters": TypeAdapter(function).json_schema(),
         "output_schema": TypeAdapter(answer).json_schema(mode="serialization"),
     }
+
+
+def fit(result: Any, promised: TypeAdapter) -> Any:
+    """The result as JSON data, in the type that the tool promised. Clients refuse anything else."""
+    data = to_jsonable_python(result)  # only once: a generator is empty after the first time
+    text = json.dumps(data)
+    with suppress(Exception):  # a model may check its values with code of the tool, which can raise anything
+        promised.validate_json(text, strict=True)
+        return data  # it fits as it is
+    with suppress(Exception):
+        return to_jsonable_python(promised.validate_json(text))  # a Decimal is text in JSON, "2.68" becomes 2.68
+    promised.validate_python(result)  # says what is wrong, except for a model that only its own code can fill
+    return data
 
 
 def call(function: Callable, arguments: dict) -> dict:
@@ -53,14 +70,7 @@ def call(function: Callable, arguments: dict) -> dict:
     result = TypeAdapter(function).validate_json(json.dumps(arguments))  # checks them, then calls the function
     if inspect.iscoroutine(result):
         result = asyncio.run(result)
-
-    # Clients refuse a result that is not what the tool promised, so make it fit or say why it doesn't.
-    promised = TypeAdapter(get_type_hints(function, include_extras=True).get("return", Any))
-    try:
-        result = promised.validate_python(result)  # e.g. a Decimal becomes the promised float
-    except ValidationError:  # e.g. a model instead of the promised dict: the same thing once it is JSON
-        result = promised.validate_python(to_jsonable_python(result))
-    return {"result": to_jsonable_python(result)}
+    return {"result": fit(result, TypeAdapter(return_type(function)))}
 
 
 def answer(request: dict) -> bytes:

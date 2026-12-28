@@ -134,6 +134,29 @@ HONEST_TOOLS = {  # source code, arguments, result
     "a model instead of a dict": (
         "from pydantic import BaseModel\nclass P(BaseModel):\n    a: int\ndef f() -> dict:\n    return P(a=1)\n", {}, {"a": 1},
     ),
+    "a map of models instead of dicts": (
+        "from pydantic import BaseModel\nclass Row(BaseModel):\n    qty: int\n"
+        "def f(s: str) -> list[dict]:\n    return map(lambda n: Row(qty=n), s.split(','))\n", {"s": "3,4"}, [{"qty": 3}, {"qty": 4}],
+    ),
+    "a generator in a dict": ("def f() -> dict[str, list[int]]:\n    return {'rows': (n for n in (1, 2))}\n", {}, {"rows": [1, 2]}),
+    "a Decimal in a dataclass": (
+        "from dataclasses import dataclass\nfrom decimal import Decimal\n@dataclass\nclass Loan:\n    emi: float\n"
+        "def f() -> Loan:\n    return Loan(emi=Decimal('83.33'))\n", {}, {"emi": 83.33},
+    ),
+    "a strict model filled from JSON": (
+        "from datetime import date\nfrom pydantic import BaseModel, ConfigDict\n"
+        "class Holiday(BaseModel):\n    model_config = ConfigDict(strict=True)\n    when: date\n"
+        "def f() -> Holiday:\n    return Holiday(when=date(2027, 1, 1)).model_dump(mode='json')\n", {}, {"when": "2027-01-01"},
+    ),
+    "a model that only its own code can fill": (
+        "from pydantic import BaseModel, field_validator\nclass W(BaseModel):\n    kg: float\n"
+        "    @field_validator('kg', mode='before')\n    @classmethod\n"
+        "    def parse(cls, v: str) -> float:\n        return float(v.removesuffix(' kg'))\n"
+        "def f() -> W:\n    return W(kg='3.5 kg')\n", {}, {"kg": 3.5},
+    ),
+    "text that looks like a date": (
+        "from datetime import datetime\ndef f() -> datetime | str:\n    return '2026-01-01 10:00'\n", {}, "2026-01-01 10:00",
+    ),
     "nothing": ("def f() -> None:\n    return None\n", {}, None),
 }
 
@@ -147,7 +170,7 @@ def results():
         return call(server, "f", **arguments)
 
     with ThreadPoolExecutor(4) as pool:
-        return dict(zip(HONEST_TOOLS, pool.map(lambda tool: load_and_call(*tool), HONEST_TOOLS.values())))
+        return {kind: pool.submit(load_and_call, *tool) for kind, tool in HONEST_TOOLS.items()}
 
 
 def _plain(value):
@@ -160,7 +183,7 @@ def _plain(value):
 
 @pytest.mark.parametrize("kind", HONEST_TOOLS)
 def test_honest_tools_work(results, kind):
-    result = json.loads(json.dumps(_plain(results[kind]), default=str))
+    result = json.loads(json.dumps(_plain(results[kind].result()), default=str))
     assert result == HONEST_TOOLS[kind][2]
 
 
