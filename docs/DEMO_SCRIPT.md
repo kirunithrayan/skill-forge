@@ -85,7 +85,7 @@ milliseconds and costs no tokens."* The page shows how good the match was.
 If someone asks why there is a second check: *"To the vector search, 'Celsius to Fahrenheit' and
 'Fahrenheit to Celsius' look almost the same. The second check notices the direction."*
 If someone asks what happens when the memory is wrong: click **Build a new tool instead**.
-The old tool stays, and the new one is saved next to it as `int_to_roman_2`.
+The old tool stays, and the new one is saved next to it (in offline mode as `int_to_roman_2`).
 
 ## 4. Human in the loop
 
@@ -125,7 +125,7 @@ words); paste the `description` text. Some more good ones:
 - Computes the Levenshtein edit distance between two strings.
 
 In live mode you can type anything, e.g. *"I need the emi for a loan"*. A tool usually
-takes about 10 seconds. A second attempt can take half a minute longer: if Google's bigger
+takes 10 to 15 seconds. A second attempt can take half a minute longer: if Google's bigger
 model is overloaded, the system waits 25 seconds and then switches to the fast one.
 
 ## If something goes wrong

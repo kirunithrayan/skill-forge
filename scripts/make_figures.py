@@ -3,7 +3,8 @@
 Reads the metrics straight from the benchmark reports so the charts can
 never drift from the real numbers:
   - benchmarks/output/REPORT.md  (run `python -m benchmarks.eval_suite --mode dry-run` first)
-  - docs/LIVE_RUN_REPORT.md      (committed live-run report)
+  - docs/LIVE_RUN_REPORT.md      (saved report of the first live run)
+  - docs/LIVE_RUN_2_REPORT.md    (saved report of the live run after the fixes)
 
 Usage:
     python scripts/make_figures.py
@@ -11,20 +12,22 @@ Usage:
 
 import re
 import sys
+from datetime import datetime
 from pathlib import Path
 
 import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-from matplotlib.patches import FancyArrowPatch, FancyBboxPatch
+from matplotlib.patches import FancyArrowPatch, FancyBboxPatch, Patch
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "docs" / "figures"
 
-# Validated categorical palette (slots 1-2) + chart chrome, light mode.
+# Validated categorical palette (slots 1-3) + chart chrome, light mode.
 BLUE = "#257de0"
 ORANGE = "#f47230"
+AQUA = "#00b894"
 INK = "#191919"
 INK_2 = "#666666"
 GRID = "#e6e6e6"
@@ -74,18 +77,22 @@ def parse_report(path: Path, mode: str) -> dict:
     return metrics
 
 
-def results_chart(dry: dict, live: dict) -> None:
-    fig, ax = plt.subplots(figsize=(10, 5.2), facecolor=SURFACE)
-    bar_h = 0.34
-    gap = 0.02  # surface gap between the paired bars
+def run_date(path: Path) -> str:
+    generated = re.search(r"\*\*Generated:\*\* (\S+)", path.read_text(encoding="utf-8")).group(1)
+    return f"{datetime.fromisoformat(generated):%d %b %Y}".lstrip("0")
+
+
+def results_chart(series: list[tuple[str, str, dict]]) -> None:
+    """series: (label, colour, metrics) of each run, from top to bottom."""
+    fig, ax = plt.subplots(figsize=(10, 6), facecolor=SURFACE)
+    bar_h = 0.24
+    gap = 0.03  # surface gap between neighbouring bars
     for i, metric in enumerate(RATE_METRICS):
-        y = len(RATE_METRICS) - 1 - i
-        for offset, value, color in (
-            (bar_h / 2 + gap, dry[metric], BLUE),
-            (-bar_h / 2 - gap, live[metric], ORANGE),
-        ):
-            ax.barh(y + offset, value, height=bar_h, color=color)
-            ax.text(value + 1.2, y + offset, f"{value:.0f}%", va="center", fontsize=11, color=INK,
+        middle = len(RATE_METRICS) - 1 - i
+        for j, (_, color, metrics) in enumerate(series):
+            y = middle + ((len(series) - 1) / 2 - j) * (bar_h + gap)
+            ax.barh(y, metrics[metric], height=bar_h, color=color)
+            ax.text(metrics[metric] + 1.2, y, f"{metrics[metric]:.0f}%", va="center", fontsize=11, color=INK,
                     bbox=dict(facecolor=SURFACE, edgecolor="none", pad=1))  # hides the grid line behind
 
     ax.set_yticks(range(len(RATE_METRICS)))
@@ -100,20 +107,19 @@ def results_chart(dry: dict, live: dict) -> None:
     ax.spines["bottom"].set_color(GRID)
     ax.tick_params(axis="y", length=0)
 
-    from matplotlib.patches import Patch
-    ax.legend(
-        handles=[Patch(color=BLUE, label="Dry-run (deterministic, reproducible)"),
-                 Patch(color=ORANGE, label="Live run (Gemini free tier)")],
-        loc="lower center", bbox_to_anchor=(0.45, 1.0), ncol=2, frameon=False,
-        fontsize=11, labelcolor=INK_2,
+    fig.legend(
+        handles=[Patch(color=color, label=label) for label, color, _ in series],
+        loc="upper left", bbox_to_anchor=(0.01, 0.925), ncol=len(series), frameon=False,
+        fontsize=10.5, labelcolor=INK_2, handlelength=1.2, columnspacing=1.6,
     )
     fig.suptitle("Skill Forge benchmark: 30 tasks", x=0.02, ha="left",
                  fontsize=15, fontweight="bold", y=0.97)
     fig.text(0.02, 0.02,
-             "Live run: when a first try failed, the retry had no model to use because the free tier's "
-             "escalation-model quota ran out (503 / 429 errors).",
-             fontsize=9.5, color=INK_2)
-    fig.tight_layout(rect=(0, 0.05, 1, 0.97))
+             "In the first live run, Google's bigger model ran out of free quota, so a failed first try had no "
+             "model left to retry with.\nNow each model stands in for the other, and the fast one thinks "
+             "before it writes.",
+             fontsize=9.5, color=INK_2, linespacing=1.5)
+    fig.tight_layout(rect=(0, 0.08, 1, 0.89))
     fig.savefig(OUT / "results_dry_vs_live.png", dpi=200)
     plt.close(fig)
 
@@ -128,9 +134,9 @@ def latency_figure(dry: dict) -> None:
              fontsize=15, fontweight="bold")
     fig.text(0.04, 0.38, f"{speedup:.0f}× faster", fontsize=48, fontweight="bold",
              color=INK)
-    fig.text(0.50, 0.52, f"Build new tool (cold start):  {cold:.1f} s", fontsize=14,
+    fig.text(0.54, 0.52, f"Build new tool (cold start):  {cold:.1f} s", fontsize=14,
              color=INK)
-    fig.text(0.50, 0.36, f"Reuse from memory (warm start):  {warm:.0f} ms", fontsize=14,
+    fig.text(0.54, 0.36, f"Reuse from memory (warm start):  {warm:.0f} ms", fontsize=14,
              color=INK)
     fig.text(0.04, 0.10,
              "Dry-run averages, both measured through the pipeline. A warm start needs no LLM call "
@@ -178,13 +184,13 @@ def architecture_diagram() -> None:
         arrow((cx, rows[a] - 0.4), (cx, rows[b] + h + 0.4))
 
     # Final destination
-    box(84, rows["commit"], 32, h, "Tool ready to use", "callable by any MCP client", INK)
+    box(84, rows["commit"], 32, h, "Tool ready to use", "every call in a new container", INK)
     arrow((left + w + 0.4, rows["commit"] + h / 2), (84 - 0.4, rows["commit"] + h / 2))
 
     # Warm-start shortcut
     arrow((left + w + 0.4, rows["lookup"] + h / 2), (100, rows["commit"] + h + 0.6),
           color=BLUE, dashed=True, rad=-0.25,
-          label="match ≥ 0.85 → reuse instantly", label_xy=(94, 52))
+          label="match ≥ 0.85 and same job\n→ reuse instantly", label_xy=(94, 52))
 
     # Self-healing retry loop on the left
     for src in ("gate", "sandbox"):
@@ -209,9 +215,13 @@ def architecture_diagram() -> None:
 def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     dry = parse_report(ROOT / "benchmarks" / "output" / "REPORT.md", mode="dry-run")
-    live = parse_report(ROOT / "docs" / "LIVE_RUN_REPORT.md", mode="live")
+    before, after = ROOT / "docs" / "LIVE_RUN_REPORT.md", ROOT / "docs" / "LIVE_RUN_2_REPORT.md"
     architecture_diagram()
-    results_chart(dry, live)
+    results_chart([
+        ("Dry run (no LLM, reproducible)", BLUE, dry),
+        (f"First live run with Gemini ({run_date(before)})", ORANGE, parse_report(before, mode="live")),
+        (f"After the fixes ({run_date(after)})", AQUA, parse_report(after, mode="live")),
+    ])
     latency_figure(dry)
     for path in sorted(OUT.glob("*.png")):
         print(path.relative_to(ROOT))
