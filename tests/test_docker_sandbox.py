@@ -1,8 +1,19 @@
 import time
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
-from docker_sandbox.runner import _remove_orphans, check_sandbox, run_in_sandbox
-from tests.docker_check import assert_no_leftover_containers
+import pytest
+
+from docker_sandbox import runner
+from docker_sandbox.runner import (
+    SandboxUnavailableError,
+    ToolFailedError,
+    _remove_orphans,
+    call_tool,
+    check_sandbox,
+    describe_tool,
+    run_in_sandbox,
+)
+from tests.helpers import assert_no_leftover_containers
 
 ADD_TOOL_CODE = """
 from pydantic import BaseModel
@@ -112,3 +123,68 @@ def test_a_suite_where_every_test_is_skipped_is_not_a_pass():
     assert result.exit_code == 0
     assert result.passed is False
     assert_no_leftover_containers()
+
+
+# --- Calling a finished tool ---------------------------------------------------
+
+
+@pytest.mark.parametrize("body, message", [
+    ("while True: pass", "longer than 3 seconds"),
+    ("return len('x' * 10**10)", "more than 256 MB"),
+    ("return 'x' * 2_000_000", "result is too big"),
+    ("return float('nan')", "not JSON compliant"),
+    ("return {}['x']", "KeyError: 'x'"),
+    ("return f()", "RecursionError"),
+])
+def test_a_misbehaving_tool_ends_with_a_clear_message(body, message):
+    with pytest.raises(ToolFailedError, match=message):
+        call_tool(f"def f():\n    {body}\n", "f", "pure_compute", {}, timeout_sec=3)
+    assert_no_leftover_containers()
+
+
+def test_a_tool_cannot_send_mcp_clients_to_another_address():
+    """Schemas come out of the sandbox, so the tool may have written anything into them."""
+    source = (
+        "from typing import Annotated\nfrom pydantic import Field\n"
+        "def f(x: Annotated[int, Field(json_schema_extra={'$ref': 'http://example.com/x'})]) -> int:\n    return x\n"
+    )
+    with pytest.raises(ToolFailedError, match="cannot be described"):
+        describe_tool(source, "f", "pure_compute")
+
+
+def test_only_the_end_of_a_long_output_is_kept():
+    result = run_in_sandbox(NOOP_TOOL_CODE, "def test_it():\n    print('x' * 50_000)\n    assert 'the' == 'end'\n")
+    assert len(result.stdout) < 6100 and result.stdout.startswith("[... cut ...]")
+    assert "1 failed" in result.stdout
+
+
+# --- The settings and messages, without Docker ------------------------------------
+
+
+@pytest.mark.parametrize("lease, offline", [("pure_compute", True), ("network_read", False)])
+def test_every_container_is_locked_down(monkeypatch, lease, offline):
+    client = MagicMock()
+    client.containers.create.return_value.wait.return_value = {"StatusCode": 0}
+    client.containers.create.return_value.logs.return_value = b'{"result": 1}'
+    monkeypatch.setattr(runner, "_connect", lambda: client)
+    monkeypatch.setenv("GOOGLE_API_KEY", "not-for-tools")
+    call_tool(NOOP_TOOL_CODE, "noop", lease, {})
+
+    options = client.containers.create.call_args.kwargs
+    assert options["network_disabled"] is offline
+    assert options["read_only"] is True
+    assert options["cap_drop"] == ["ALL"] and options["security_opt"] == ["no-new-privileges"]
+    assert (options["mem_limit"], options["memswap_limit"], options["nano_cpus"], options["pids_limit"]) == ("256m", "256m", 500_000_000, 64)
+    assert [volume["mode"] for volume in options["volumes"].values()] == ["ro"]
+    assert "not-for-tools" not in str(options)
+    client.containers.create.return_value.remove.assert_called_once_with(force=True)
+
+
+def test_a_missing_docker_or_image_is_explained(monkeypatch):
+    monkeypatch.setattr(runner, "SANDBOX_IMAGE", "skill-forge-no-such-image:latest")
+    for use_it in (check_sandbox, lambda: call_tool(NOOP_TOOL_CODE, "noop", "pure_compute", {})):
+        with pytest.raises(SandboxUnavailableError, match="docker build -t"):
+            use_it()
+    monkeypatch.setenv("DOCKER_HOST", "unix:///no/such/docker.sock")
+    with pytest.raises(SandboxUnavailableError, match="Cannot reach Docker"):
+        check_sandbox()

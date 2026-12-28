@@ -26,6 +26,12 @@ def test_missing_size_is_zero():
     assert (result["ip"], result["status"], result["bytes_sent"]) == ("::1", 304, 0)
 
 
+@pytest.mark.parametrize("request_text", ["-", "", r"\x16\x03\x01"])
+def test_line_without_a_readable_request(request_text):
+    result = parse_access_log_line(f'1.2.3.4 - - [10/Oct/2026:13:55:36 +0000] "{request_text}" 408 0 "-" "-"')
+    assert (result["method"], result["path"], result["status"]) == (None, None, 408)
+
+
 @pytest.mark.parametrize("line", ["", "not a log line", '1.2.3.4 - - [x] "GET / HTTP/1.1" 200'])
 def test_invalid_line_raises(line):
     with pytest.raises(ValueError):

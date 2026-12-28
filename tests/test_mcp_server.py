@@ -4,10 +4,12 @@ import uuid
 import pytest
 from fastmcp import Client
 
+from benchmarks.dry_run_architect import DryRunArchitect
+from mcp_server import server as server_module
 from mcp_server.server import SkillForgeMCPServer
-from orchestrator.tool_architect import SynthesizedToolBundle
+from orchestrator.tool_architect import SynthesizedToolBundle, ToolArchitect
 from skill_registry.memory import SkillRecord, SkillRegistry
-from tests.docker_check import assert_no_leftover_containers
+from tests.helpers import assert_no_leftover_containers
 
 VALID_TOOL_CODE = """
 def add_numbers(a: int, b: int) -> int:
@@ -61,9 +63,9 @@ def _make_record(tool_name: str, description: str, source_code: str, **overrides
     return SkillRecord(**defaults)
 
 
-def test_hot_load_and_invoke_live_skill(tmp_path):
+def test_hot_load_and_invoke_live_skill():
     registry = SkillRegistry(storage_path=":memory:")
-    server = SkillForgeMCPServer(registry, tools_dir=tmp_path)
+    server = SkillForgeMCPServer(registry)
 
     loaded_name = server.hot_load_skill(
         _make_record("add_numbers", "Adds two integers", VALID_TOOL_CODE)
@@ -80,9 +82,9 @@ def test_hot_load_and_invoke_live_skill(tmp_path):
     asyncio.run(_check())
 
 
-def test_hot_reload_overwrite_without_restart(tmp_path):
+def test_hot_reload_overwrite_without_restart():
     registry = SkillRegistry(storage_path=":memory:")
-    server = SkillForgeMCPServer(registry, tools_dir=tmp_path)
+    server = SkillForgeMCPServer(registry)
 
     v1_code = "def scaler(x: int) -> int:\n    return x + 1\n"
     v2_code = "def scaler(x: int) -> int:\n    return x * 10\n"
@@ -109,9 +111,9 @@ def test_hot_reload_overwrite_without_restart(tmp_path):
     asyncio.run(_check_v2())
 
 
-def test_unload_skill_removes_from_live_server(tmp_path):
+def test_unload_skill_removes_from_live_server():
     registry = SkillRegistry(storage_path=":memory:")
-    server = SkillForgeMCPServer(registry, tools_dir=tmp_path)
+    server = SkillForgeMCPServer(registry)
     server.hot_load_skill(_make_record("add_numbers", "Adds two integers", VALID_TOOL_CODE))
 
     assert server.unload_skill("add_numbers") is True
@@ -126,9 +128,9 @@ def test_unload_skill_removes_from_live_server(tmp_path):
     assert server.unload_skill("add_numbers") is False
 
 
-def test_hot_load_rejects_unsafe_code(tmp_path):
+def test_hot_load_rejects_unsafe_code():
     registry = SkillRegistry(storage_path=":memory:")
-    server = SkillForgeMCPServer(registry, tools_dir=tmp_path)
+    server = SkillForgeMCPServer(registry)
     unsafe_record = _make_record("danger", "unsafe tool", UNSAFE_TOOL_CODE)
 
     with pytest.raises(ValueError):
@@ -142,10 +144,10 @@ def test_hot_load_rejects_unsafe_code(tmp_path):
     asyncio.run(_check())
 
 
-def test_forge_and_register_tool_meta_tool_end_to_end(tmp_path):
+def test_forge_and_register_tool_meta_tool_end_to_end():
     registry = SkillRegistry(storage_path=":memory:")
     architect = FakeArchitect({1: _bundle("add_numbers", VALID_TOOL_CODE, VALID_TEST_CODE)})
-    server = SkillForgeMCPServer(registry, architect=architect, tools_dir=tmp_path)
+    server = SkillForgeMCPServer(registry, architect=architect)
 
     async def _check():
         async with Client(server.mcp) as client:
@@ -162,3 +164,22 @@ def test_forge_and_register_tool_meta_tool_end_to_end(tmp_path):
 
     asyncio.run(_check())
     assert_no_leftover_containers()
+
+
+@pytest.mark.parametrize("mode, architect, memory", [
+    ("gemini", ToolArchitect, "qdrant_storage"),
+    ("offline", DryRunArchitect, "qdrant_storage_offline"),
+])
+def test_each_mode_has_its_own_architect_and_memory(monkeypatch, mode, architect, memory):
+    opened = []
+    monkeypatch.setattr(server_module, "ARCHITECT_MODE", mode)
+    monkeypatch.setattr(server_module, "SkillRegistry", lambda *path: opened.append(path) or SkillRegistry(":memory:"))
+    monkeypatch.setenv("GOOGLE_API_KEY", "dummy")
+    assert isinstance(server_module.default_server().architect, architect)
+    assert (opened[0] or ("qdrant_storage",)) == (memory,)
+
+
+def test_a_misspelled_mode_is_refused(monkeypatch):
+    monkeypatch.setattr(server_module, "ARCHITECT_MODE", "ofline")
+    with pytest.raises(ValueError, match="'gemini' or 'offline'"):
+        server_module.default_server()

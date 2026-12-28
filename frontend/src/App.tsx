@@ -41,10 +41,10 @@ function App() {
     return () => clearInterval(timer)
   }, [refresh, isDisconnected])
 
-  const act = async (action: (toolName: string) => Promise<void>, toolName: string) => {
+  const act = async (action: (skill: Skill) => Promise<void>, skill: Skill) => {
     setActionError(null)
     try {
-      await action(toolName)
+      await action(skill)
     } catch (error) {
       setActionError(messageOf(error))
     }
@@ -79,9 +79,9 @@ function App() {
         {skills ? (
           <SkillTable
             skills={skills}
-            onApprove={(toolName) => act(approveSkill, toolName)}
-            onUnload={(toolName) => act(unloadSkill, toolName)}
-            onInspect={(toolName) => setInspected({ toolName })}
+            onApprove={(skill) => act(approveSkill, skill)}
+            onUnload={(skill) => act(unloadSkill, skill)}
+            onInspect={(skill) => setInspected({ toolName: skill.tool_name })}
           />
         ) : (
           <p className="empty-state">Waiting for the backend…</p>

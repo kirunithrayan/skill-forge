@@ -27,6 +27,10 @@ def test_escaped_pipe_stays_in_its_cell():
     assert markdown_table_to_json("|a|b|\n|-|-|\n| x \\| y | 2 |") == [{"a": "x | y", "b": "2"}]
 
 
+def test_text_after_the_table_is_not_a_row():
+    assert markdown_table_to_json("|a|\r\n|-|\r\n|1|\r\n\r\nSource: a | b") == [{"a": "1"}]
+
+
 def test_no_rows():
     assert markdown_table_to_json("") == []
     assert markdown_table_to_json("| a | b |\n|---|---|\n") == []

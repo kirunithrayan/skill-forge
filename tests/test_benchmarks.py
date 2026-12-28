@@ -1,9 +1,11 @@
 import json
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
 from benchmarks.dry_run_architect import DryRunArchitect, load_tasks
 from benchmarks.eval_suite import EvalHarness
+from docker_sandbox.runner import run_in_sandbox
 
 
 def test_tasks_json_schema_and_category_counts():
@@ -108,6 +110,31 @@ def test_dry_run_representative_subset_produces_clean_artifacts(tmp_path):
     assert "Skill Forge Evaluation Report" in report_text
     assert "AST Adversarial Interception Rate | 5/5 (100.0%)" in report_text
     assert "Warm-Start Hit Rate | 1/1 (100.0%)" in report_text
+
+
+def test_every_prepared_tool_passes_its_own_tests():
+    tasks = [task for task in load_tasks() if task["category"] == "cold_start"]
+    bundles = [DryRunArchitect().synthesize(task["description"], attempt=2) for task in tasks]
+    with ThreadPoolExecutor(4) as pool:
+        results = list(pool.map(lambda bundle: run_in_sandbox(bundle.tool_code, bundle.test_code), bundles))
+    assert {b.tool_name: r.stdout for b, r in zip(bundles, results) if not r.passed} == {}
+
+
+def test_only_hits_count_as_savings(tmp_path):
+    harness = EvalHarness(mode="dry-run", output_dir=tmp_path)
+    cold = {"task_id": "c", "category": "cold_start", "status": "succeeded", "attempts": 1, "tool_name": "t",
+            "zero_shot_pass": True, "duration_ms": 1000.0, "input_tokens": 60, "output_tokens": 40}
+    warm = {"task_id": "w", "category": "warm_start", "score": 0.9, "input_tokens": 0, "output_tokens": 0,
+            "matched_tool_name": "t", "correct_match": True}
+    harness.results = [cold, {**warm, "hit": True, "duration_ms": 10.0}, {**warm, "hit": False, "duration_ms": 90.0}]
+    report = harness._render_report()
+    assert "| Avg Warm-Start Latency | 10.00 ms |" in report
+    assert "| Warm-Start Latency Speedup | 100.0x |" in report
+
+    harness.results = [cold, {**warm, "hit": False, "duration_ms": 90.0}]
+    report = harness._render_report()
+    for metric in ("Avg Warm-Start Latency", "Warm-Start Latency Speedup", "Warm-Start Token Savings"):
+        assert f"| {metric} | n/a |" in report
 
 
 def test_a_warm_start_miss_does_not_build_a_tool(tmp_path):

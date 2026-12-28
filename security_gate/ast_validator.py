@@ -17,9 +17,8 @@ Parses source with Python's ast module and never executes it. Five rules:
 one function with ordinary named parameters.
 
 This is a strong filter, not a mathematical proof - Python is too dynamic for
-that. Behind it stand the Docker sandbox, the restricted builtins a tool is
-loaded with (mcp_server/server.py), the guard that watches it while it runs
-(mcp_server/runtime_guard.py) and the human who reads and approves it.
+that. So code that passes still only ever runs inside the Docker sandbox
+(docker_sandbox/runner.py), and a human reads and approves it.
 """
 
 import ast
@@ -65,7 +64,7 @@ BLOCKED_MEMBERS = {
 BLOCKED_NAMES = frozenset({
     "eval", "exec", "compile", "open", "__import__", "__builtins__",
     "getattr", "setattr", "delattr", "globals", "locals", "vars", "breakpoint",
-    "SystemExit", "KeyboardInterrupt",  # raising one would stop the whole server
+    "SystemExit", "KeyboardInterrupt",  # a tool has no business ending the program
 })
 
 # Useless in a server and harmful there, but also ordinary variable names, so
@@ -126,8 +125,13 @@ def _is_blocked_dunder(name: str) -> bool:
     return len(name) > 4 and name.startswith("__") and name.endswith("__") and name not in SAFE_DUNDERS
 
 
-def _is_blocked_attribute(name: str) -> bool:
-    return name in BLOCKED_ATTRIBUTES or _is_blocked_dunder(name)
+def _attribute_problem(name: str) -> str | None:
+    """Why a tool may not use `something.name`, or None if it may."""
+    if name in BLOCKED_ATTRIBUTES:
+        return f"access to '{name}' is a known sandbox-escape vector"
+    if _is_blocked_dunder(name):
+        return f"'{name}' is not on the list of special names a tool may use"
+    return None
 
 
 def _is_allowed_module(path: str) -> bool:
@@ -186,11 +190,14 @@ class _SecurityVisitor(ast.NodeVisitor):
         self.imported_members: set[str] = set()               # from json import loads
         self.literals: dict[str, list[str]] = defaultdict(list)  # NAME = "text"
         self.times_bound: Counter[str] = Counter()
+        self.docstrings: set[ast.AST] = set()
         for node in ast.walk(tree):
             self._collect(node)
 
     def _collect(self, node: ast.AST) -> None:
         self.times_bound.update(_bound_names(node))
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and ast.get_docstring(node):
+            self.docstrings.add(node.body[0].value)
         match node:
             case ast.Import(names=aliases):
                 for alias in aliases:
@@ -297,8 +304,8 @@ class _SecurityVisitor(ast.NodeVisitor):
     # --- Rule 3: attributes ---
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
-        if _is_blocked_attribute(node.attr):
-            self._report(node, "blocked_attribute", f"access to '{node.attr}' is a known sandbox-escape vector")
+        if problem := _attribute_problem(node.attr):
+            self._report(node, "blocked_attribute", problem)
         if isinstance(node.ctx, (ast.Store, ast.Del)):
             self._check_not_imported(node)
 
@@ -324,14 +331,14 @@ class _SecurityVisitor(ast.NodeVisitor):
 
     def visit_MatchClass(self, node: ast.MatchClass) -> None:
         for attr in node.kwd_attrs:
-            if _is_blocked_attribute(attr):
-                self._report(node, "blocked_attribute", f"access to '{attr}' is a known sandbox-escape vector")
+            if problem := _attribute_problem(attr):
+                self._report(node, "blocked_attribute", problem)
         self.generic_visit(node)
 
     # --- Rule 5: strings that Python runs as code ---
 
     def visit_Constant(self, node: ast.Constant) -> None:
-        if isinstance(node.value, str):
+        if isinstance(node.value, str) and node not in self.docstrings:
             self._check_text(node, node.value)
 
     def visit_BinOp(self, node: ast.BinOp) -> None:
@@ -360,7 +367,7 @@ class _SecurityVisitor(ast.NodeVisitor):
             )
             return
         for word in sorted({w for text in texts for w in re.findall(r"\w+", text)}):
-            if _is_blocked_attribute(word):
+            if _attribute_problem(word):
                 self._report(node, "unsafe_string", f"format template reads '{word}'")
 
 
@@ -404,13 +411,16 @@ def find_entrypoint(tool_name: str, source: str) -> str | None:
     return next(iter(functions)) if len(functions) == 1 else None
 
 
-def check_tool(tool_name: str, source: str) -> ValidationResult:
-    """validate_source, plus: could the MCP server expose this module as `tool_name`?"""
+def check_tool(tool_name: str, source: str, function: str = "") -> ValidationResult:
+    """validate_source, plus: could the MCP server expose this module as `tool_name`?
+
+    `function` is only needed if the main function has another name than the tool.
+    """
     result = validate_source(source)
     if any(v.rule == "syntax_error" for v in result.violations):
         return result
 
-    # tool_name becomes a file name and a module name, so this also keeps paths out.
+    # tool_name becomes a file name, so this also keeps paths out.
     if not tool_name.isidentifier() or keyword.iskeyword(tool_name):
         result.violations.append(Violation(
             0, "tool_name", f"tool_name must be a valid snake_case Python identifier, got '{tool_name}'"
@@ -421,11 +431,11 @@ def check_tool(tool_name: str, source: str) -> ValidationResult:
         ))
 
     functions = _public_functions(source)
-    entrypoint = find_entrypoint(tool_name, source)
+    entrypoint = find_entrypoint(function or tool_name, source)
     if entrypoint is None:
         found = ", ".join(functions) or "none"
         result.violations.append(Violation(
-            0, "entrypoint", f"tool_code must define a public function named '{tool_name}' (found: {found})"
+            0, "entrypoint", f"tool_code must define a public function named '{function or tool_name}' (found: {found})"
         ))
     else:
         arguments = functions[entrypoint].args

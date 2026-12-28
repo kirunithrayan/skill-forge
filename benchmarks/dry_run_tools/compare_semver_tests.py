@@ -19,10 +19,11 @@ def test_pre_release_order_from_the_semver_specification():
 
 
 def test_build_metadata_is_ignored():
-    assert compare_semver("1.0.0+build.5", "1.0.0") == 0
+    assert compare_semver("1.0.0+build.05", "1.0.0") == 0
 
 
-@pytest.mark.parametrize("version", ["", "1.2", "1.-2.3", "1.2.3.4", "v1.2.3", "1.2.x"])
+@pytest.mark.parametrize("version", ["", "1.2", "1.-2.3", "1.2.3.4", "v1.2.3", "1.2.x",
+                                     "01.2.3", "1.2.3-01", "1.2.3-a..b", "1.2.3-", "1.2.3+"])
 def test_invalid_version_raises(version):
     with pytest.raises(ValueError):
         compare_semver(version, "1.0.0")

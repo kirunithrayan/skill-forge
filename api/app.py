@@ -5,51 +5,29 @@ orchestrator run stage-by-stage over Server-Sent Events, inspect and
 approve forged skills (the HITL gate), and unload them live.
 """
 
-import os
 import uuid
-from typing import Annotated, Iterator
+from typing import Iterator
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import EventSourceResponse
-from pydantic import BaseModel, StringConstraints
+from pydantic import BaseModel
 from starlette.concurrency import iterate_in_threadpool
 
-from mcp_server.server import SkillForgeMCPServer
-from orchestrator.graph import new_run, run_config
-from skill_registry.memory import SkillRecord, SkillRegistry
+from mcp_server.server import ARCHITECT_MODE, SkillForgeMCPServer, default_server
+from orchestrator.graph import TaskDescription, new_run, run_config
+from skill_registry.memory import SkillRecord
 
 ALLOWED_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"]
 
-# SKILL_FORGE_ARCHITECT=offline swaps Gemini for the benchmark's deterministic
-# DryRunArchitect (no network, no API key). Everything else -- AST gate, Docker
-# sandbox, Qdrant memory, hot-load -- still runs for real. It only knows the
-# benchmark task descriptions in benchmarks/tasks.json.
-ARCHITECT_MODE = os.environ.get("SKILL_FORGE_ARCHITECT", "gemini").strip().lower()
-
-
-def _default_server() -> SkillForgeMCPServer:
-    if ARCHITECT_MODE == "offline":
-        from benchmarks.dry_run_architect import DryRunArchitect
-
-        # Separate memory so offline-built skills never mix with live Gemini ones.
-        return SkillForgeMCPServer(
-            SkillRegistry("qdrant_storage_offline"), architect=DryRunArchitect()
-        )
-    if ARCHITECT_MODE == "gemini":
-        return SkillForgeMCPServer(SkillRegistry())
-    raise ValueError(f"SKILL_FORGE_ARCHITECT must be 'gemini' or 'offline', not '{ARCHITECT_MODE}'")
-
-
 class ForgeRequest(BaseModel):
-    task_description: Annotated[
-        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)
-    ]
+    task_description: TaskDescription
     force_new: bool = False  # build a new tool even if a saved one matches
 
 
 def _skill_payload(server: SkillForgeMCPServer, record: SkillRecord) -> dict:
     return {
+        "skill_id": record.skill_id,
         "tool_name": record.tool_name,
         "description": record.description,
         "capability_lease": record.capability_lease,
@@ -63,7 +41,6 @@ def _skill_payload(server: SkillForgeMCPServer, record: SkillRecord) -> dict:
 def _forge_events(server: SkillForgeMCPServer, req: ForgeRequest) -> Iterator[dict]:
     """Run the pipeline and describe every step of it as an event for the dashboard."""
     state = new_run(req.task_description, force_new=req.force_new)
-    skill, loaded = None, False
     try:
         # "tasks" announces a stage before it runs, "updates" reports what it changed.
         for kind, chunk in server.build_graph().stream(
@@ -91,14 +68,11 @@ def _forge_events(server: SkillForgeMCPServer, req: ForgeRequest) -> Iterator[di
                     "error_feedback": state["error_feedback"],
                 }
 
-        if state["status"] == "succeeded":
-            skill = state["registered_skill"] or state["matched_skill"]
-            if not server.is_live(skill.tool_name):  # a reused skill may have been unloaded
-                server.hot_load_skill(skill)
-            loaded = True
     except Exception as exc:
         state = {**state, "status": "failed", "error_feedback": f"Unexpected error: {exc}"}
 
+    skill = state["registered_skill"] or state["matched_skill"]
+    loaded = skill is not None and server.is_live(skill.tool_name)
     yield {
         "type": "done",
         "status": state["status"],
@@ -114,7 +88,7 @@ def _forge_events(server: SkillForgeMCPServer, req: ForgeRequest) -> Iterator[di
 
 def create_app(server: SkillForgeMCPServer | None = None) -> FastAPI:
     if server is None:
-        server = _default_server()
+        server = default_server()
         server.sync_from_registry()
 
     app = FastAPI(title="Skill Forge API")
@@ -134,7 +108,8 @@ def create_app(server: SkillForgeMCPServer | None = None) -> FastAPI:
         return [_skill_payload(server, record) for record in server.registry.list_skills()]
 
     @app.post("/api/skills/{tool_name}/approve")
-    def approve_skill(tool_name: str) -> dict:
+    def approve_skill(tool_name: str, skill_id: str | None = None) -> dict:
+        """Approve a skill and make sure it is live. skill_id says which version the human has read."""
         record = server.registry.get_skill(tool_name)
         if record is None:
             raise HTTPException(status_code=404, detail=f"Skill '{tool_name}' not found")
@@ -142,7 +117,11 @@ def create_app(server: SkillForgeMCPServer | None = None) -> FastAPI:
             server.hot_load_skill(record)
         except Exception as exc:
             raise HTTPException(status_code=409, detail=f"'{tool_name}' cannot be loaded: {exc}") from exc
-        server.registry.approve_skill(tool_name)
+        if not server.registry.approve_skill(tool_name, skill_id or record.skill_id):
+            raise HTTPException(
+                status_code=409,
+                detail=f"'{tool_name}' was rebuilt in the meantime. Read its new code before you approve it.",
+            )
         return _skill_payload(server, server.registry.get_skill(tool_name))
 
     @app.delete("/api/skills/{tool_name}")

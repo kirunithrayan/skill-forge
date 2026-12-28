@@ -12,7 +12,6 @@ import argparse
 import json
 import logging
 import sys
-import tempfile
 import time
 from pathlib import Path
 from typing import Iterator
@@ -111,16 +110,13 @@ def main() -> int:
         return 1
 
     ready = True
-    with tempfile.TemporaryDirectory(prefix="skill_forge_demo_check_") as tools_dir:
-        server = SkillForgeMCPServer(
-            SkillRegistry(":memory:"),
-            architect=ToolArchitect() if args.live else DryRunArchitect(),
-            tools_dir=tools_dir,
-        )
-        with TestClient(create_app(server)) as client:
-            for name, ok, detail in play_demo(client, args.live):
-                ready = ready and ok
-                print(f"{'PASS' if ok else 'FAIL'}  {name}  ({detail})", flush=True)
+    server = SkillForgeMCPServer(
+        SkillRegistry(":memory:"), architect=ToolArchitect() if args.live else DryRunArchitect()
+    )
+    with TestClient(create_app(server)) as client:
+        for name, ok, detail in play_demo(client, args.live):
+            ready = ready and ok
+            print(f"{'PASS' if ok else 'FAIL'}  {name}  ({detail})", flush=True)
 
     print()
     for line in running_demo():

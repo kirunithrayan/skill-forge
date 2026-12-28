@@ -191,6 +191,9 @@ BYPASSES = {
     "format_map_runtime_template": "def t(template: str): return template.format_map({'f': t})\n",
     "format_via_str": "def t(a: str): return str.format(a, t)\n",
     "formatter_class": "import string\ndef t(a: str): return string.Formatter().format(a, t)\n",
+    # Names of special attributes as data: functools.wraps would copy them.
+    "attribute_name_as_data": "import functools, json\ndef t(f=print): return functools.wraps(json.loads, assigned=('__globals__',))(f)\n",
+    "attribute_name_after_docstring": "def t():\n    'Docstring.'\n    return '__globals__'\n",
     # Public pydantic features that read files, import by name or unpickle.
     "pydantic_alias_path": "from pydantic import AliasPath, Field\ndef t(): return Field(validation_alias=AliasPath('f', 'x'))\n",
     "pydantic_import_string": "from pydantic import ImportString, TypeAdapter\ndef t(): return TypeAdapter(ImportString).validate_python('os.getcwd')()\n",
@@ -340,6 +343,7 @@ def t(input: str, exit: tuple[int, int]) -> str:
 """,
     "words_that_look_dangerous": """
 def t(text: str) -> list[str]:
+    '''Finds words like eval(...). Works like the __dict__ of an object, but is no attack.'''
     words = ["eval", "exec", "open", "import os", "globals", "json, math", "compile"]
     row = {"open": 1.0, "close": 2.0}
     return [w for w in words if w in text] + [str(row["open"]), "calls eval( on input"]
@@ -391,6 +395,18 @@ def test_entrypoint_is_the_named_function_or_the_only_public_one():
     assert find_entrypoint("reverse_sentence", source) == "reverse_sentence"
     assert find_entrypoint("reverse_words", source) == "reverse_sentence"
     assert check_tool("reverse_words", source).is_valid
+
+
+def test_a_renamed_tool_keeps_its_main_function():
+    source = "def convert(x: int) -> int:\n    return x\n\ndef helper(x: int) -> int:\n    return x\n"
+    assert not check_tool("convert_2", source).is_valid  # two functions: which one is the tool?
+    assert check_tool("convert_2", source, function="convert").is_valid
+    assert not check_tool("../convert", source, function="convert").is_valid
+
+
+def test_an_unknown_special_name_is_refused_but_not_called_an_attack():
+    result = validate_source("class A:\n    def f(self): return super().__init_subclass__()\n")
+    assert [v.detail for v in result.violations] == ["'__init_subclass__' is not on the list of special names a tool may use"]
 
 
 @pytest.mark.parametrize(

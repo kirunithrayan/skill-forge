@@ -1,85 +1,67 @@
 """Dynamic hot-reload FastMCP server for Skill Forge.
 
 Wraps a FastMCP instance so verified skills from the SkillRegistry can be
-loaded, swapped, and unloaded on a live server with zero restarts. Every
-skill is re-validated through the Phase 1 AST security gate immediately
-before import, so untrusted source code can never reach importlib even
-if it somehow slipped past validation earlier in the pipeline. Two more
-layers back the gate up: the module runs with restricted builtins (see
-`_tool_builtins`) and is watched while it runs (see `runtime_guard.py`).
+loaded, swapped, and unloaded on a live server with zero restarts.
+
+The server never executes a forged tool. It re-validates the source code with
+the AST security gate before a tool goes live, and passes every call on to a
+fresh Docker sandbox (docker_sandbox/runner.py). So even code that got past
+the gate finds no API key, no files and no other tool next to it, and an
+endless loop ends with an error message instead of a frozen server.
 """
 
-import builtins
-import functools
-import importlib.util
-import inspect
+import ast
+import asyncio
 import logging
-import sys
+import os
 import threading
-from pathlib import Path
-from types import ModuleType
-from typing import Callable
+from typing import Any
 
-from fastmcp import FastMCP
+import mcp_types
+from fastmcp import Context, FastMCP
+from fastmcp.exceptions import ToolError
 from fastmcp.tools import Tool
+from fastmcp.tools.base import ToolResult
+from pydantic import Field
 
-from mcp_server.runtime_guard import LEASE_KEY, loading_tool
-from orchestrator.graph import OrchestratorState, build_skill_forge_graph, new_run, run_config
+from docker_sandbox.runner import SandboxUnavailableError, ToolFailedError, call_tool, describe_tool
+from orchestrator.graph import OrchestratorState, TaskDescription, build_skill_forge_graph, new_run, run_config
 from orchestrator.tool_architect import ToolArchitect
-from security_gate.ast_validator import (
-    ALLOWED_IMPORTS,
-    ALLOWED_SUBMODULES,
-    BLOCKED_CALLS,
-    BLOCKED_NAMES,
-    CapabilityLease,
-    check_tool,
-    find_entrypoint,
-)
-from skill_registry.memory import PROJECT_ROOT, SkillRecord, SkillRegistry, write_tool_file
+from security_gate.ast_validator import check_tool, find_entrypoint
+from skill_registry.memory import SkillRecord, SkillRegistry
 
 logger = logging.getLogger(__name__)
 
-
-def _guarded_import(name, globals=None, locals=None, fromlist=(), level=0):
-    """The import function forged tools get: allowlisted modules only."""
-    # C code imports helpers through this hook as well (datetime.strptime loads
-    # _strptime). It passes a list here; an import statement passes a tuple or None.
-    needed_by_python_itself = isinstance(fromlist, list)
-    if not needed_by_python_itself and (level or name not in ALLOWED_IMPORTS | ALLOWED_SUBMODULES):
-        raise ImportError(f"a forged tool may not import '{name}'")
-    return builtins.__import__(name, globals, locals, fromlist, level)
+# SKILL_FORGE_ARCHITECT=offline swaps Gemini for the benchmark's deterministic
+# DryRunArchitect (no network, no API key). Everything else -- AST gate, Docker
+# sandbox, Qdrant memory, hot-load -- still runs for real. It only knows the
+# benchmark task descriptions in benchmarks/tasks.json.
+ARCHITECT_MODE = os.environ.get("SKILL_FORGE_ARCHITECT", "gemini").strip().lower()
 
 
-def _tool_builtins(lease: CapabilityLease) -> dict:
-    """Python's builtins without the ones the security gate forbids.
+class ForgedTool(Tool):
+    """A forged tool as MCP clients see it. Calling it runs its code in the sandbox."""
 
-    Should code get past the gate, eval, exec, open and free imports are still missing.
-    """
-    allowed = {
-        name: value for name, value in vars(builtins).items()
-        if not name.startswith("__") and name not in BLOCKED_NAMES | BLOCKED_CALLS
-    }
-    allowed[LEASE_KEY] = lease  # how the runtime guard recognises code of a forged tool
-    allowed["__build_class__"] = builtins.__build_class__  # what a class statement calls
-    allowed["__import__"] = _guarded_import
-    # stdout carries the MCP protocol; a stray print() there would corrupt it.
-    allowed["print"] = lambda *args, **kwargs: print(*args, **{"file": sys.stderr, **kwargs})
-    return allowed
+    record: SkillRecord = Field(exclude=True)
+
+    async def run(self, arguments: dict[str, Any]) -> ToolResult:
+        skill = self.record
+        try:
+            result = await asyncio.to_thread(
+                call_tool, skill.source_code, skill.function, skill.capability_lease, arguments
+            )
+        except (ToolFailedError, SandboxUnavailableError) as exc:
+            raise ToolError(f"{self.name} failed: {exc}") from exc
+        return self.convert_result(result)
 
 
 class SkillForgeMCPServer:
-    def __init__(
-        self,
-        registry: SkillRegistry,
-        architect: ToolArchitect | None = None,
-        tools_dir: Path | str = "synthesized_tools",
-    ) -> None:
-        self.mcp = FastMCP("SkillForge")
+    def __init__(self, registry: SkillRegistry, architect: ToolArchitect | None = None) -> None:
+        # "replace": a new version of a tool takes the place of the old one in a single step.
+        self.mcp = FastMCP("SkillForge", on_duplicate="replace")
         self.registry = registry
         self.architect = architect or ToolArchitect()
-        self.tools_dir = PROJECT_ROOT / tools_dir
-        self.tools_dir.mkdir(parents=True, exist_ok=True)
-        self._loaded: dict[str, SkillRecord] = {}
+        self._live: dict[str, SkillRecord] = {}
         self._lock = threading.RLock()
 
         self._register_meta_tools()
@@ -91,62 +73,55 @@ class SkillForgeMCPServer:
 
         If anything goes wrong this raises and the previous version stays live.
         """
-        validation = check_tool(record.tool_name, record.source_code)
+        self._publish(self._build_tool(record))
+        return record.tool_name
+
+    def _build_tool(self, record: SkillRecord) -> ForgedTool:
+        """Check a skill and wrap it for FastMCP. Raises ValueError if it is unsafe or unusable."""
+        validation = check_tool(record.tool_name, record.source_code, record.function)
         if not validation.is_valid:
             violations = "; ".join(f"{v.rule}: {v.detail}" for v in validation.violations)
             raise ValueError(f"Refusing to hot-load unsafe skill '{record.tool_name}': {violations}")
 
-        with self._lock:
-            tool = self._build_tool(record, validation.capability_lease)
-            self.unload_skill(record.tool_name)
-            self.mcp.local_provider.add_tool(tool)
-            self._loaded[record.tool_name] = record
-        return record.tool_name
+        function = find_entrypoint(record.function or record.tool_name, record.source_code)
+        parameters, output_schema = record.parameters, record.output_schema
+        if parameters is None or output_schema is None:  # a new tool; a saved one knows them already
+            parameters, output_schema = describe_tool(record.source_code, function, validation.capability_lease)
 
-    def _build_tool(self, record: SkillRecord, lease: CapabilityLease) -> Tool:
-        """Run the skill's module and wrap its main function for FastMCP."""
-        module_path = self.tools_dir / f"{record.tool_name}.py"
-        module_name = f"synthesized_tools.{record.tool_name}"
-        module = importlib.util.module_from_spec(
-            importlib.util.spec_from_file_location(module_name, module_path)
+        return ForgedTool(
+            name=record.tool_name,
+            description=_full_description(record, function),
+            parameters=parameters,
+            # The flag tells FastMCP clients that the value is wrapped as {"result": value}.
+            output_schema={**output_schema, "x-fastmcp-wrap-result": True},
+            record=record.model_copy(update={
+                "function": function,
+                "capability_lease": validation.capability_lease,
+                "parameters": parameters,
+                "output_schema": output_schema,
+            }),
         )
-        module.__dict__["__builtins__"] = _tool_builtins(lease)
-        # Run exactly the text that was validated. Importing the file instead could
-        # pick up stale bytecode or an edit made to it after the check.
-        code = compile(record.source_code, str(module_path), "exec")
 
-        previous: ModuleType | None = sys.modules.get(module_name)
-        sys.modules[module_name] = module
-        try:
-            with loading_tool(lease):
-                exec(code, module.__dict__)
-                fn = getattr(module, find_entrypoint(record.tool_name, record.source_code))
-                if not inspect.isfunction(fn):
-                    fn = _as_function(fn)
-                tool = Tool.from_function(fn, name=record.tool_name, description=record.description)
-        except BaseException:
-            if previous is None:
-                del sys.modules[module_name]
-            else:
-                sys.modules[module_name] = previous
-            raise
-
-        write_tool_file(module_path, record.source_code)
-        return tool
+    def _publish(self, tool: ForgedTool) -> None:
+        with self._lock:
+            self.mcp.local_provider.add_tool(tool)
+            self._live[tool.name] = tool.record
 
     def unload_skill(self, tool_name: str) -> bool:
         with self._lock:
-            if tool_name not in self._loaded:
+            if tool_name not in self._live:
                 return False
             self.mcp.local_provider.remove_tool(tool_name)
-            del self._loaded[tool_name]
+            del self._live[tool_name]
         return True
 
     def is_live(self, tool_name: str) -> bool:
-        return tool_name in self._loaded
+        return tool_name in self._live
 
     def sync_from_registry(self, approved_only: bool = False) -> list[str]:
         """Load every saved skill. One that cannot be loaded is skipped, not fatal."""
+        for tool_name in self.registry.consolidate_bloat():
+            logger.warning("Removed '%s' from the memory: another saved tool does the same", tool_name)
         loaded = []
         for record in self.registry.list_skills():
             if approved_only and not record.approved:
@@ -160,26 +135,22 @@ class SkillForgeMCPServer:
     # --- Forging ---
 
     def commit_skill(self, record: SkillRecord) -> None:
-        """Hot-load a new skill, then save it: one that cannot go live is never saved."""
-        self.hot_load_skill(record)
-        try:
-            self.registry.register_skill(record)
-        except Exception:
-            self.unload_skill(record.tool_name)
-            raise
+        """Save a new skill and put it on the live server, or neither of the two."""
+        tool = self._build_tool(record)            # raises if no client could use it
+        self.registry.register_skill(tool.record)  # raises if it cannot be saved
+        self._publish(tool)
 
     def build_graph(self):
-        """The forge pipeline, wired so that its register stage publishes to this server."""
-        return build_skill_forge_graph(self.registry, self.architect, commit=self.commit_skill)
+        """The forge pipeline, wired so that a finished or reused skill is live on this server."""
+        return build_skill_forge_graph(
+            self.registry, self.architect, commit=self.commit_skill, load=self.hot_load_skill
+        )
 
     def forge(self, task_description: str, force_new: bool = False, thread_id: str = "mcp") -> OrchestratorState:
-        """Run the pipeline to the end and make sure the resulting skill is live."""
-        result = self.build_graph().invoke(
+        """Run the pipeline to the end. If it succeeds, the resulting skill is live."""
+        return self.build_graph().invoke(
             new_run(task_description, force_new=force_new), config=run_config(thread_id)
         )
-        if result["matched_skill"] is not None:
-            self.hot_load_skill(result["matched_skill"])
-        return result
 
     def _register_meta_tools(self) -> None:
         # Names listed in security_gate.RESERVED_TOOL_NAMES, so no forged tool can take them.
@@ -197,13 +168,17 @@ class SkillForgeMCPServer:
                 for s in self.registry.list_skills()
             ]
 
-        def forge_and_register_tool(task_description: str, force_new: bool = False) -> dict:
+        async def forge_and_register_tool(
+            task_description: TaskDescription, ctx: Context, force_new: bool = False
+        ) -> dict:
             """Run the Skill Forge synthesis loop for a task and hot-load the result live.
 
             A saved tool that fits is reused; set force_new to build a new one anyway.
             """
-            result = self.forge(task_description, force_new)
+            result = await asyncio.to_thread(self.forge, task_description, force_new)
             skill = result["registered_skill"] or result["matched_skill"]
+            if skill is not None:
+                await self._announce_new_tools(ctx)
             return {
                 "status": result["status"],
                 "execution_mode": result["execution_mode"],
@@ -223,17 +198,31 @@ class SkillForgeMCPServer:
             description="Synthesize a new tool for a task description and hot-load it live.",
         )
 
+    async def _announce_new_tools(self, ctx: Context) -> None:
+        """Tell connected MCP clients to fetch the list of tools again."""
+        await self.mcp.notify_tools_changed()  # clients that speak the newest MCP version
+        await ctx.send_notification(mcp_types.ToolListChangedNotification())  # all the others
 
-def _as_function(wrapped: Callable) -> Callable:
-    """Turn e.g. the object that @lru_cache returns into a function FastMCP can inspect."""
-    @functools.wraps(wrapped)
-    def call(*args, **kwargs):
-        return wrapped(*args, **kwargs)
 
-    return call
+def _full_description(record: SkillRecord, function: str) -> str:
+    """The one-sentence summary plus the main function's docstring, which explains the arguments."""
+    main = next(node for node in ast.parse(record.source_code).body if getattr(node, "name", None) == function)
+    return "\n\n".join(filter(None, [record.description, ast.get_docstring(main)]))
+
+
+def default_server() -> SkillForgeMCPServer:
+    """The server as the dashboard and MCP clients start it, before its saved tools are loaded."""
+    if ARCHITECT_MODE == "offline":
+        from benchmarks.dry_run_architect import DryRunArchitect
+
+        # Separate memory so offline-built skills never mix with live Gemini ones.
+        return SkillForgeMCPServer(SkillRegistry("qdrant_storage_offline"), architect=DryRunArchitect())
+    if ARCHITECT_MODE == "gemini":
+        return SkillForgeMCPServer(SkillRegistry())
+    raise ValueError(f"SKILL_FORGE_ARCHITECT must be 'gemini' or 'offline', not '{ARCHITECT_MODE}'")
 
 
 if __name__ == "__main__":
-    _server = SkillForgeMCPServer(SkillRegistry())
+    _server = default_server()
     _server.sync_from_registry()
     _server.mcp.run()

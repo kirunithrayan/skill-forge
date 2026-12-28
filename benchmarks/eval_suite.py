@@ -1,8 +1,8 @@
 """30-task evaluation harness for Skill Forge.
 
 Runs the real LangGraph orchestrator, real AST security gate, real Docker
-sandbox, and real Qdrant memory against a fixed task list to produce
-quantifiable pipeline metrics. `--mode dry-run` swaps in the deterministic
+sandbox, real Qdrant memory, and real MCP server against a fixed task list to
+produce quantifiable pipeline metrics. `--mode dry-run` swaps in the deterministic
 `DryRunArchitect` (zero API cost, zero network), whose first attempt is
 deliberately broken for two tasks so the self-healing retry path is actually
 exercised rather than assumed. `--mode live` uses the real ToolArchitect
@@ -24,7 +24,8 @@ from pathlib import Path
 
 from benchmarks.dry_run_architect import TASKS_PATH, DryRunArchitect, load_tasks
 from docker_sandbox.runner import SandboxUnavailableError, check_sandbox
-from orchestrator.graph import build_skill_forge_graph, new_run, run_config
+from mcp_server.server import SkillForgeMCPServer
+from orchestrator.graph import new_run, run_config
 from orchestrator.tool_architect import NO_TOKENS, ToolArchitect
 from orchestrator.tracing import TraceRecorder
 from security_gate.ast_validator import validate_source
@@ -48,6 +49,7 @@ class EvalHarness:
         self.max_attempts = max_attempts
         self.registry = SkillRegistry(storage_path=":memory:")
         self.architect = DryRunArchitect() if mode == "dry-run" else ToolArchitect()
+        self.server = SkillForgeMCPServer(self.registry, self.architect)
         # TraceRecorder appends; start each benchmark run with a clean file so
         # traces from earlier runs don't get mixed into this run's analysis.
         (self.output_dir / "traces.jsonl").unlink(missing_ok=True)
@@ -56,8 +58,9 @@ class EvalHarness:
         self._cold_tool_names: dict[str, str] = {}
 
     def run_cold_start(self, task: dict) -> dict:
-        graph = build_skill_forge_graph(self.registry, self.architect)
-        state = new_run(task["description"], self.max_attempts)
+        graph = self.server.build_graph()
+        # force_new: this measures building, even if an earlier task built something similar.
+        state = new_run(task["description"], self.max_attempts, force_new=True)
         input_tokens = output_tokens = 0
         start = stage_start = time.monotonic()
 
@@ -114,7 +117,7 @@ class EvalHarness:
 
     def run_warm_start(self, task: dict) -> dict:
         """Ask for a saved tool in other words, through the same pipeline as a cold start."""
-        graph = build_skill_forge_graph(self.registry, self.architect)
+        graph = self.server.build_graph()
         state = new_run(task["description"], self.max_attempts)
         start = time.monotonic()
         updates = graph.stream(state, config=run_config(task["task_id"]), stream_mode="updates")
@@ -206,14 +209,16 @@ class EvalHarness:
         def average(rows: list[dict], *fields: str) -> float:
             return statistics.mean(sum(r[f] for f in fields) for r in rows) if rows else 0.0
 
-        cold_ms, warm_ms = average(cold, "duration_ms"), average(warm, "duration_ms")
+        hits = [r for r in warm if r["hit"]]  # a miss saves nothing: the tool would be built after all
+        cold_ms, warm_ms = average(cold, "duration_ms"), average(hits, "duration_ms")
         cold_tokens = average(cold, "input_tokens", "output_tokens")
-        warm_tokens = average(warm, "input_tokens", "output_tokens")
+        warm_tokens = average(hits, "input_tokens", "output_tokens")
+        warm_latency = f"{warm_ms:.2f} ms" if hits else "n/a"
         speedup = f"{cold_ms / warm_ms:.1f}x" if cold_ms and warm_ms else "n/a"
         savings = (
             f"{100 * (1 - warm_tokens / cold_tokens):.0f}% "
             f"({warm_tokens:.0f} instead of {cold_tokens:.0f} tokens per task)"
-            if warm and cold_tokens else "n/a"
+            if hits and cold_tokens else "n/a"
         )
 
         lines = [
@@ -233,7 +238,7 @@ class EvalHarness:
             f"| Warm-Start Hit Rate | {rate(warm, 'hit')} |",
             f"| Warm-Start Correct Match Rate | {rate(warm, 'correct_match')} |",
             f"| Avg Cold-Start Latency | {cold_ms:.1f} ms |",
-            f"| Avg Warm-Start Latency | {warm_ms:.2f} ms |",
+            f"| Avg Warm-Start Latency | {warm_latency} |",
             f"| Warm-Start Latency Speedup | {speedup} |",
             f"| Warm-Start Token Savings | {savings} |",
         ]

@@ -6,7 +6,7 @@ from api.app import create_app
 from mcp_server.server import SkillForgeMCPServer
 from orchestrator.tool_architect import SynthesizedToolBundle
 from skill_registry.memory import SkillRegistry
-from tests.docker_check import assert_no_leftover_containers
+from tests.helpers import assert_no_leftover_containers
 
 VALID_TOOL_CODE = """
 def add_numbers(a: int, b: int) -> int:
@@ -48,23 +48,23 @@ def _parse_sse(text: str) -> list[dict]:
     return events
 
 
-def _build_client(tmp_path, architect=None):
+def _build_client(architect=None):
     registry = SkillRegistry(storage_path=":memory:")
-    server = SkillForgeMCPServer(registry, architect=architect, tools_dir=tmp_path)
+    server = SkillForgeMCPServer(registry, architect=architect)
     return TestClient(create_app(server)), server
 
 
-def test_health_check_returns_ok(tmp_path):
-    client, _ = _build_client(tmp_path)
+def test_health_check_returns_ok():
+    client, _ = _build_client()
     resp = client.get("/api/health")
     assert resp.status_code == 200
     assert resp.json()["status"] == "ok"
     assert resp.json()["architect"] in {"gemini", "offline"}
 
 
-def test_forge_stream_runs_pipeline_and_registers_skill(tmp_path):
+def test_forge_stream_runs_pipeline_and_registers_skill():
     architect = FakeArchitect({1: _bundle("add_numbers", VALID_TOOL_CODE, VALID_TEST_CODE)})
-    client, _ = _build_client(tmp_path, architect=architect)
+    client, _ = _build_client(architect)
 
     resp = client.post(
         "/api/forge/stream", json={"task_description": "add two integers together"}
@@ -91,9 +91,9 @@ def test_forge_stream_runs_pipeline_and_registers_skill(tmp_path):
     assert_no_leftover_containers()
 
 
-def test_approve_skill_flips_approved_and_404_for_unknown(tmp_path):
+def test_approve_skill_flips_approved_and_404_for_unknown():
     architect = FakeArchitect({1: _bundle("add_numbers", VALID_TOOL_CODE, VALID_TEST_CODE)})
-    client, _ = _build_client(tmp_path, architect=architect)
+    client, _ = _build_client(architect)
     client.post("/api/forge/stream", json={"task_description": "add two integers together"})
 
     resp = client.post("/api/skills/add_numbers/approve")
@@ -104,9 +104,9 @@ def test_approve_skill_flips_approved_and_404_for_unknown(tmp_path):
     assert resp_404.status_code == 404
 
 
-def test_delete_skill_unloads_from_live_server(tmp_path):
+def test_delete_skill_unloads_from_live_server():
     architect = FakeArchitect({1: _bundle("add_numbers", VALID_TOOL_CODE, VALID_TEST_CODE)})
-    client, _ = _build_client(tmp_path, architect=architect)
+    client, _ = _build_client(architect)
     client.post("/api/forge/stream", json={"task_description": "add two integers together"})
 
     resp = client.delete("/api/skills/add_numbers")

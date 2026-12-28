@@ -5,13 +5,17 @@ ONNX model (fastembed, BAAI/bge-small-en-v1.5, 384-dim, CPU-only, no PyTorch)
 so semantic lookup, warm-start reuse, and anti-bloat consolidation stay well
 under the project's 2 GB local RAM budget. The embedder is a process-wide
 singleton so multiple SkillRegistry instances share one loaded model.
+
+Similar vectors only make a tool a candidate. Whether it does what was asked
+for is decided word by word in intent.py.
 """
 
 import itertools
+import logging
 import os
 import threading
 from pathlib import Path
-from typing import Literal
+from typing import Callable, Literal
 
 # Must be set before fastembed (and the onnxruntime it loads) initializes
 # its thread pools, so this import has to come after these two lines.
@@ -19,7 +23,7 @@ os.environ.setdefault("OMP_NUM_THREADS", "2")
 os.environ.setdefault("ORT_NUM_THREADS", "2")
 
 from fastembed import TextEmbedding
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from qdrant_client import QdrantClient
 from qdrant_client.http.models import (
     Distance,
@@ -30,13 +34,16 @@ from qdrant_client.http.models import (
     VectorParams,
 )
 
-from skill_registry.intent import is_opposite
+from skill_registry.intent import mismatch
+
+logger = logging.getLogger(__name__)
 
 # Relative storage paths are resolved from here, not from the directory a
 # program happens to be started in, so every entry point sees the same skills.
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 COLLECTION_NAME = "skill_forge_tools"
+REUSE_THRESHOLD = 0.85  # how similar a saved tool must be to be considered for a request
 EMBEDDING_MODEL = "BAAI/bge-small-en-v1.5"
 EMBEDDING_DIM = 384
 
@@ -86,11 +93,30 @@ class SkillRecord(BaseModel):
     capability_lease: Literal["pure_compute", "network_read"]
     approved: bool = False
     usage_count: int = 0
+    # What an MCP client needs to call the tool; the server finds it out before it saves one.
+    function: str = ""  # the main function, if it has another name than the tool
+    parameters: dict | None = None  # JSON schema of the arguments
+    output_schema: dict | None = None
 
 
 class SkillMatch(BaseModel):
     skill: SkillRecord
     score: float
+
+
+def _read(payload: dict) -> SkillRecord | None:
+    """A saved record, or None if this version of Skill Forge cannot read it."""
+    try:
+        return SkillRecord(**payload)
+    except ValidationError:
+        logger.warning("Ignoring an unreadable skill in the memory: %s", payload.get("tool_name"))
+        return None
+
+
+def _same_request(a: str, b: str) -> bool:
+    """The same text, apart from capitals, spaces and the punctuation at the end."""
+    words_a, words_b = (text.lower().rstrip(" .!?").split() for text in (a, b))
+    return words_a == words_b != []
 
 
 class SkillRegistry:
@@ -167,29 +193,48 @@ class SkillRegistry:
             )
         return record.skill_id
 
-    def free_name(self, tool_name: str, description: str) -> str:
-        """The name to save a new tool under.
+    def _does(self, record: SkillRecord, request: str) -> bool:
+        """Does the tool do what the request asks for, as far as the words tell?"""
+        if _same_request(record.request, request):
+            return True
+        reason = mismatch(request, record.tool_name, record.description, record.request)
+        if reason:
+            logger.info("'%s' is similar but does not fit '%s': %s", record.tool_name, request, reason)
+        return reason is None
 
-        A newer version of a tool replaces the old one. If the name belongs to a tool
-        that does something else, the new one becomes tool_name_2 so neither is lost.
+    def free_name(self, tool_name: str, request: str) -> str:
+        """The name to save a newly built tool under.
+
+        A tool built for the same request before is replaced, and keeps its name even if the
+        LLM chose another one this time, so MCP clients find the new version. If the wanted
+        name belongs to a tool with a different job, the new one becomes tool_name_2.
         """
-        vector = self._embed(description)
+        skills = {skill.tool_name: skill for skill in self.list_skills()}
+        for skill in skills.values():
+            if _same_request(skill.request, request):
+                return skill.tool_name
+
+        vector = self._embed(request)
         names = itertools.chain([tool_name], (f"{tool_name}_{n}" for n in itertools.count(2)))
         for name in names:
-            holder = self.get_skill(name)
+            holder = skills.get(name)
             if holder is None or (
-                _cosine_similarity(vector, self._embed(holder.description)) >= 0.85
-                and not is_opposite(description, holder.tool_name, holder.description)
+                _cosine_similarity(vector, self._skill_vector(holder)) >= REUSE_THRESHOLD
+                and self._does(holder, request)
             ):
                 return name
 
     def lookup_skill(
         self,
         task_query: str,
-        threshold: float = 0.85,
+        threshold: float = REUSE_THRESHOLD,
         require_approved: bool = False,
+        accept: Callable[[SkillRecord], bool] = lambda record: True,
     ) -> SkillMatch | None:
-        """The most similar skill, skipping any that does the opposite of the request."""
+        """The most similar skill that does what the request asks for.
+
+        `accept` has the last word, e.g. because a skill must first be loaded to be of use.
+        """
         vector = self._embed(task_query)
 
         query_filter = None
@@ -199,7 +244,7 @@ class SkillRegistry:
             )
 
         with self._lock:
-            candidates = self._client.query_points(
+            points = self._client.query_points(
                 collection_name=COLLECTION_NAME,
                 query=vector,
                 query_filter=query_filter,
@@ -207,31 +252,38 @@ class SkillRegistry:
                 score_threshold=threshold,
                 with_payload=True,
             ).points
+            matches = [
+                SkillMatch(skill=record, score=point.score)
+                for point in points
+                if (record := _read(point.payload)) and self._does(record, task_query)
+            ]
+            # The tool that was built for exactly this request goes first.
+            matches.sort(key=lambda m: _same_request(m.skill.request, task_query), reverse=True)
 
-            for point in candidates:
-                record = SkillRecord(**point.payload)
-                if is_opposite(task_query, record.tool_name, record.description):
+            for match in matches:
+                if not accept(match.skill):
                     continue
-                record.usage_count += 1
+                match.skill.usage_count += 1
                 self._client.set_payload(
                     collection_name=COLLECTION_NAME,
-                    payload={"usage_count": record.usage_count},
-                    points=[point.id],
+                    payload={"usage_count": match.skill.usage_count},
+                    points=[match.skill.skill_id],
                 )
-                return SkillMatch(skill=record, score=point.score)
+                return match
         return None
 
     def list_skills(self) -> list[SkillRecord]:
-        return sorted(
-            (SkillRecord(**p.payload) for p in self._all_points()), key=lambda r: r.tool_name
-        )
+        records = (_read(point.payload) for point in self._all_points())
+        return sorted(filter(None, records), key=lambda record: record.tool_name)
 
     def get_skill(self, tool_name: str) -> SkillRecord | None:
         return next((s for s in self.list_skills() if s.tool_name == tool_name), None)
 
-    def approve_skill(self, tool_name: str) -> bool:
+    def approve_skill(self, tool_name: str, skill_id: str | None = None) -> bool:
+        """Mark a skill as approved. With a skill_id: only if it is still that version of it."""
         with self._lock:
-            if self.get_skill(tool_name) is None:
+            skill = self.get_skill(tool_name)
+            if skill is None or skill_id not in (None, skill.skill_id):
                 return False
             self._client.set_payload(
                 collection_name=COLLECTION_NAME,
@@ -255,32 +307,33 @@ class SkillRegistry:
                 if offset is None:
                     return points
 
-    def _near_duplicates(self, similarity_threshold: float) -> list[tuple]:
-        """Pairs of points that are about the same thing and do not do the opposite."""
+    def _near_duplicates(self, similarity_threshold: float) -> list[tuple[SkillRecord, SkillRecord, float]]:
+        """Pairs of similar tools that could each do the job of the other."""
+        points = [(_read(p.payload), p.vector) for p in self._all_points(with_vectors=True)]
         pairs = []
-        for a, b in itertools.combinations(self._all_points(with_vectors=True), 2):
-            score = _cosine_similarity(a.vector, b.vector)
-            if score >= similarity_threshold and not is_opposite(
-                a.payload["description"], b.payload["tool_name"], b.payload["description"]
+        for (a, vector_a), (b, vector_b) in itertools.combinations([p for p in points if p[0]], 2):
+            score = _cosine_similarity(vector_a, vector_b)
+            if (
+                score >= similarity_threshold
+                and self._does(a, b.request or b.description)
+                and self._does(b, a.request or a.description)
             ):
                 pairs.append((a, b, score))
         return pairs
 
     def find_duplicates(self, similarity_threshold: float = 0.90) -> list[tuple[str, str, float]]:
-        return [
-            (a.payload["tool_name"], b.payload["tool_name"], score)
-            for a, b, score in self._near_duplicates(similarity_threshold)
-        ]
+        return [(a.tool_name, b.tool_name, score) for a, b, score in self._near_duplicates(similarity_threshold)]
 
     def consolidate_bloat(self, similarity_threshold: float = 0.90) -> list[str]:
+        """Of tools that do the same job, keep the most used one. Approved tools are never removed."""
         to_remove: dict[str, str] = {}
         with self._lock:
             for a, b, _ in self._near_duplicates(similarity_threshold):
-                if a.id in to_remove or b.id in to_remove:
+                if a.skill_id in to_remove or b.skill_id in to_remove:
                     continue
-                # Keep what a human approved, then what is used most.
-                loser = min(a, b, key=lambda p: (p.payload["approved"], p.payload["usage_count"]))
-                to_remove[loser.id] = loser.payload["tool_name"]
+                loser = min(a, b, key=lambda skill: (skill.approved, skill.usage_count))
+                if not loser.approved:
+                    to_remove[loser.skill_id] = loser.tool_name
 
             if to_remove:
                 self._client.delete(collection_name=COLLECTION_NAME, points_selector=list(to_remove))

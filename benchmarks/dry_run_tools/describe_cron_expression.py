@@ -55,10 +55,13 @@ def describe_cron_expression(expr: str) -> str:
     else:
         time = f"{minutes if minute.startswith('*') else 'at ' + minutes} past {hours}"
 
-    days = []  # when both are given, cron runs on a day that matches either of them
+    # When both are given, cron runs on a day that matches either of them. But if one starts with
+    # a star, like */2, the day must match both.
+    joined_by = " and only " if day[0] == "*" or weekday[0] == "*" else " or "
+    days = []
     if day != "*":
         days.append(f"on {_describe(day, 'day', 1, 31, [])} of the month")
     if weekday != "*":
         days.append(f"on {_describe(weekday, 'weekday', 0, 7, _WEEKDAYS)}")
-    description = " ".join(["Runs", time, " or ".join(days)]).strip()
+    description = " ".join(["Runs", time, joined_by.join(days)]).strip()
     return description if month == "*" else f"{description} in {_describe(month, 'month', 1, 12, _MONTHS)}"

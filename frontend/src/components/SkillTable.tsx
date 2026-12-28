@@ -3,9 +3,9 @@ import type { Skill } from '../types'
 
 interface SkillTableProps {
   skills: Skill[]
-  onApprove: (toolName: string) => void
-  onUnload: (toolName: string) => void
-  onInspect: (toolName: string) => void
+  onApprove: (skill: Skill) => void
+  onUnload: (skill: Skill) => void
+  onInspect: (skill: Skill) => void
 }
 
 /** Lets a long name continue on the next line after an underscore, not in the middle of a word. */
@@ -75,18 +75,18 @@ export function SkillTable({ skills, onApprove, onUnload, onInspect }: SkillTabl
                 <div className="actions">
                   <button
                     type="button"
-                    onClick={() => onApprove(skill.tool_name)}
+                    onClick={() => onApprove(skill)}
                     disabled={skill.approved && skill.live}
                   >
                     {skill.approved && !skill.live ? 'Load' : 'Approve'}
                   </button>
-                  <button type="button" onClick={() => onInspect(skill.tool_name)}>
+                  <button type="button" onClick={() => onInspect(skill)}>
                     Inspect Code
                   </button>
                   <button
                     type="button"
                     className="danger"
-                    onClick={() => onUnload(skill.tool_name)}
+                    onClick={() => onUnload(skill)}
                     disabled={!skill.live}
                     title="Take the tool off the live server. It stays in memory, so it comes back when it is needed again or after a restart."
                   >

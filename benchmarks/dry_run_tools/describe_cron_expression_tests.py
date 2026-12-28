@@ -17,6 +17,7 @@ from synthesized_tool import describe_cron_expression
     ("0 9 * * 1", "Runs at 09:00 on Monday"),
     ("0 0 1 * *", "Runs at 00:00 on day 1 of the month"),
     ("0 9 1 * MON", "Runs at 09:00 on day 1 of the month or on Monday"),
+    ("0 9 */2 * 1", "Runs at 09:00 on every 2nd day of the month and only on Monday"),
     ("0 0 * 6 *", "Runs daily at 00:00 in June"),
     ("*/15 9-17 * * 1-5",
      "Runs every 15th minute past every hour from 9 through 17 on every weekday from Monday through Friday"),

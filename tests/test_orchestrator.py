@@ -6,7 +6,7 @@ import pytest
 from orchestrator.graph import run_skill_forge
 from orchestrator.tool_architect import SynthesizedToolBundle, ToolArchitect
 from skill_registry.memory import SkillRecord, SkillRegistry
-from tests.docker_check import assert_no_leftover_containers
+from tests.helpers import assert_no_leftover_containers
 
 VALID_TOOL_CODE = """
 def add_numbers(a: int, b: int) -> int:

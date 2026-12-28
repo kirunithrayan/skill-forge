@@ -1,18 +1,25 @@
-"""Ephemeral Docker sandbox runner for synthesized MCP tool code.
+"""Ephemeral Docker sandbox: the only place where forged code ever runs.
 
-Executes a tool module and its pytest/Hypothesis test suite inside a
-disposable skill-forge-sandbox:latest container with no privileges beyond
-what its AST-derived capability lease grants: read-only rootfs, a tmpfs
-/tmp for Hypothesis state, capped CPU/RAM/PIDs/output, a hard wall-clock
-timeout, and network access only for the network_read lease.
+    run_in_sandbox   runs a new tool's pytest/Hypothesis suite
+    describe_tool    finds out which arguments a tool takes and what it returns
+    call_tool        calls a finished tool for an MCP client
+
+Each of them starts a disposable skill-forge-sandbox:latest container with no
+privileges beyond what the tool's AST-derived capability lease grants: read-only
+rootfs, a tmpfs /tmp, capped CPU/RAM/PIDs/output, a hard wall-clock timeout, and
+network access only for the network_read lease. The container knows nothing but
+the tool's own files: no API key, no project folder, no other tool.
 """
 
+import json
 import os
 import re
 import tempfile
+import threading
 import time
 from contextlib import closing, suppress
 from pathlib import Path
+from typing import NamedTuple
 
 import docker
 from docker.errors import APIError, DockerException, ImageNotFound
@@ -23,10 +30,14 @@ SANDBOX_IMAGE = "skill-forge-sandbox:latest"
 OWNER_LABEL = "skill-forge.process"  # which process started a container
 TOOL_FILENAME = "synthesized_tool.py"
 TEST_FILENAME = "test_synthesized_tool.py"
+CALL_SCRIPT = Path(__file__).with_name("call_tool.py")
 
 # Half a CPU core needs 2-5 seconds for a normal test suite and over 10 for a big one,
 # so a correct tool must not be killed just because the laptop is busy.
 TIMEOUT_SEC = 30
+
+# Every container may use half a core and 256 MB. More of them have to wait.
+_free_slots = threading.BoundedSemaphore(4)
 
 # A sandbox lives for seconds. An older one belongs to a process that was killed
 # before it could clean up.
@@ -38,6 +49,18 @@ MAX_OUTPUT_CHARS = 6000
 
 class SandboxUnavailableError(RuntimeError):
     """Docker itself is the problem, not the code that was to be tested."""
+
+
+class ToolFailedError(ValueError):
+    """The tool itself is the problem. The message says what went wrong."""
+
+
+class ContainerRun(NamedTuple):
+    exit_code: int
+    timed_out: bool
+    stdout: str
+    stderr: str
+    duration_sec: float
 
 
 class SandboxExecutionResult(BaseModel):
@@ -82,30 +105,19 @@ def _remove_orphans(client: docker.DockerClient) -> None:
                 container.remove(force=True)
 
 
-def _write(path: Path, code: str) -> None:
-    path.write_bytes(code.encode("utf-8", errors="replace"))
-    path.chmod(0o755)
-
-
-def _logs(container, **stream: bool) -> str:
-    text = container.logs(tail=1000, **stream).decode(errors="replace")
-    return text if len(text) <= MAX_OUTPUT_CHARS else f"[... cut ...]\n{text[-MAX_OUTPUT_CHARS:]}"
-
-
-def run_in_sandbox(
-    tool_code: str,
-    test_code: str,
-    capability_lease: str = "pure_compute",
-    timeout_sec: int = TIMEOUT_SEC,
-) -> SandboxExecutionResult:
-    start = time.monotonic()
+def _run_container(files: dict[str, str], command: list[str], capability_lease: str, timeout_sec: int) -> ContainerRun:
+    """Run a command next to the given files in a new, locked container."""
     with (
+        _free_slots,
         closing(_connect()) as client,
         tempfile.TemporaryDirectory(prefix="skill_forge_sandbox_", ignore_cleanup_errors=True) as host_dir,
     ):
+        start = time.monotonic()
         os.chmod(host_dir, 0o755)
-        _write(Path(host_dir) / TOOL_FILENAME, tool_code)
-        _write(Path(host_dir) / TEST_FILENAME, test_code)
+        for name, content in files.items():
+            path = Path(host_dir) / name
+            path.write_bytes(content.encode("utf-8", errors="replace"))
+            path.chmod(0o644)
 
         try:
             _remove_orphans(client)
@@ -114,8 +126,7 @@ def run_in_sandbox(
             container = client.containers.create(
                 SANDBOX_IMAGE,
                 # `timeout` ends an endless loop even if this process is gone by then.
-                command=["timeout", "--signal=KILL", str(timeout_sec + 30),
-                         "pytest", "-q", "--tb=short", "-p", "no:cacheprovider", TEST_FILENAME],
+                command=["timeout", "--signal=KILL", str(timeout_sec + 30), *command],
                 working_dir="/sandbox",
                 labels={OWNER_LABEL: str(os.getpid())},
                 volumes={host_dir: {"bind": "/sandbox", "mode": "ro"}},
@@ -150,20 +161,89 @@ def run_in_sandbox(
                 timed_out = True
                 with suppress(APIError):  # it may have ended by itself just now
                     container.kill()
-            stdout = _logs(container, stdout=True, stderr=False)
-            stderr = _logs(container, stdout=False, stderr=True)
+            stdout = container.logs(stdout=True, stderr=False).decode(errors="replace")
+            stderr = container.logs(stdout=False, stderr=True).decode(errors="replace")
         except DockerException as exc:
             raise SandboxUnavailableError(f"Docker could not run the sandbox: {exc}") from exc
         finally:
             container.remove(force=True)
 
-    # pytest also exits with 0 when every test was skipped, or if the tests end the process.
-    some_test_passed = re.search(r"\b[1-9]\d* passed", stdout) is not None
-    return SandboxExecutionResult(
-        passed=not timed_out and exit_code == 0 and some_test_passed,
-        exit_code=exit_code,
-        stdout=stdout,
-        stderr=stderr,
-        duration_sec=time.monotonic() - start,
-        timed_out=timed_out,
+        return ContainerRun(exit_code, timed_out, stdout, stderr, time.monotonic() - start)
+
+
+def _end_of(text: str) -> str:
+    return text if len(text) <= MAX_OUTPUT_CHARS else f"[... cut ...]\n{text[-MAX_OUTPUT_CHARS:]}"
+
+
+def run_in_sandbox(
+    tool_code: str,
+    test_code: str,
+    capability_lease: str = "pure_compute",
+    timeout_sec: int = TIMEOUT_SEC,
+) -> SandboxExecutionResult:
+    """Run a new tool's test suite."""
+    run = _run_container(
+        {TOOL_FILENAME: tool_code, TEST_FILENAME: test_code},
+        ["pytest", "-q", "--tb=short", "-p", "no:cacheprovider", TEST_FILENAME],
+        capability_lease,
+        timeout_sec,
     )
+    # pytest also exits with 0 when every test was skipped, or if the tests end the process.
+    some_test_passed = re.search(r"\b[1-9]\d* passed", run.stdout) is not None
+    return SandboxExecutionResult(
+        passed=not run.timed_out and run.exit_code == 0 and some_test_passed,
+        exit_code=run.exit_code,
+        stdout=_end_of(run.stdout),
+        stderr=_end_of(run.stderr),
+        duration_sec=run.duration_sec,
+        timed_out=run.timed_out,
+    )
+
+
+def _ask_tool(tool_code: str, capability_lease: str, timeout_sec: int, request: dict, expected: set[str]) -> dict:
+    """Let call_tool.py answer a request about the tool. Raises ToolFailedError if it can't."""
+    run = _run_container(
+        {
+            TOOL_FILENAME: tool_code,
+            CALL_SCRIPT.name: CALL_SCRIPT.read_text(encoding="utf-8"),
+            "request.json": json.dumps(request),
+        },
+        ["python", CALL_SCRIPT.name],
+        capability_lease,
+        timeout_sec,
+    )
+    if run.timed_out:
+        raise ToolFailedError(f"it took longer than {timeout_sec} seconds and was stopped")
+    if run.exit_code == 137:
+        raise ToolFailedError("it was stopped, most likely because it used more than 256 MB of memory")
+    try:
+        answer = json.loads(run.stdout)
+    except (ValueError, RecursionError):
+        answer = None
+    if isinstance(answer, dict) and "error" in answer:
+        raise ToolFailedError(str(answer["error"])[:MAX_OUTPUT_CHARS])
+    if not isinstance(answer, dict) or not expected <= answer.keys():
+        raise ToolFailedError(f"it ended without a usable answer (exit code {run.exit_code})")
+    return answer
+
+
+def describe_tool(
+    tool_code: str, function_name: str, capability_lease: str, timeout_sec: int = TIMEOUT_SEC
+) -> tuple[dict, dict]:
+    """The JSON schemas of the function's arguments and of its result."""
+    request = {"function": function_name}
+    answer = _ask_tool(tool_code, capability_lease, timeout_sec, request, {"parameters", "output_schema"})
+    schemas = answer["parameters"], answer["output_schema"]
+    # Whatever leaves the sandbox was written by the tool. A schema that refers to an
+    # address outside of itself would make an MCP client open that address.
+    if not all(isinstance(schema, dict) for schema in schemas) or re.search(r'"\$ref": "(?!#)', json.dumps(schemas)):
+        raise ToolFailedError("its arguments or its result cannot be described to an MCP client")
+    return schemas
+
+
+def call_tool(
+    tool_code: str, function_name: str, capability_lease: str, arguments: dict, timeout_sec: int = TIMEOUT_SEC
+):
+    """Call the function with arguments from an MCP client and return its result as JSON data."""
+    request = {"function": function_name, "arguments": arguments}
+    return _ask_tool(tool_code, capability_lease, timeout_sec, request, {"result"})["result"]

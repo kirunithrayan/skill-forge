@@ -43,13 +43,14 @@ export async function getSkills(): Promise<Skill[]> {
   return (await request('/api/skills')).json()
 }
 
-/** Approves a skill and makes sure that it is live. */
-export async function approveSkill(toolName: string): Promise<void> {
-  await request(`/api/skills/${encodeURIComponent(toolName)}/approve`, { method: 'POST' })
+/** Approves exactly the version of a skill that is on the screen, and makes sure that it is live. */
+export async function approveSkill(skill: Skill): Promise<void> {
+  const version = new URLSearchParams({ skill_id: skill.skill_id })
+  await request(`/api/skills/${encodeURIComponent(skill.tool_name)}/approve?${version}`, { method: 'POST' })
 }
 
-export async function unloadSkill(toolName: string): Promise<void> {
-  await request(`/api/skills/${encodeURIComponent(toolName)}`, { method: 'DELETE' })
+export async function unloadSkill(skill: Skill): Promise<void> {
+  await request(`/api/skills/${encodeURIComponent(skill.tool_name)}`, { method: 'DELETE' })
 }
 
 export async function streamForge(

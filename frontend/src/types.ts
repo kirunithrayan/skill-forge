@@ -1,4 +1,5 @@
 export interface Skill {
+  skill_id: string // a new one for every version of a tool
   tool_name: string
   description: string
   capability_lease: 'pure_compute' | 'network_read'

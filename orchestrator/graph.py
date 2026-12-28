@@ -8,18 +8,29 @@ violation or traceback back into synthesis, for up to `max_attempts` total
 tries before the run terminates as failed.
 """
 
+import logging
+import threading
 import uuid
-from typing import Any, Callable, Literal, TypedDict
+from typing import Annotated, Any, Callable, Literal, TypedDict
 
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
+from pydantic import StringConstraints
 
 from docker_sandbox.runner import SandboxUnavailableError, run_in_sandbox
 from orchestrator.tool_architect import SynthesizedToolBundle, ToolArchitect
-from security_gate.ast_validator import check_tool
+from security_gate.ast_validator import check_tool, find_entrypoint
 from skill_registry.memory import SkillRecord, SkillRegistry
 
+logger = logging.getLogger(__name__)
+
 MAX_ATTEMPTS = 3
+
+# What the web API and the MCP server accept as a request for a tool.
+TaskDescription = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+
+# Choosing a free name and saving a tool under it must not mix with another run doing the same.
+_registering = threading.Lock()
 
 
 class OrchestratorState(TypedDict):
@@ -110,18 +121,37 @@ def _reject(state: OrchestratorState, feedback: str) -> dict:
     return {"failed_bundle": bundle, "failure_report": report, **_use_up_attempt(state, feedback)}
 
 
+def _refuse_unsafe(skill: SkillRecord) -> None:
+    if not check_tool(skill.tool_name, skill.source_code, skill.function).is_valid:
+        raise ValueError("today's security gate refuses its code")
+
+
 def build_skill_forge_graph(
     registry: SkillRegistry,
     architect: ToolArchitect,
     commit: Callable[[SkillRecord], Any] | None = None,
+    load: Callable[[SkillRecord], Any] = _refuse_unsafe,
 ):
-    """Compile the pipeline. `commit` publishes a finished skill (default: save it in the registry)."""
+    """Compile the pipeline.
+
+    commit: publishes a finished skill (default: save it in the registry).
+    load: gets a saved skill ready for use; raises if it is not usable any more.
+    """
     commit = commit or registry.register_skill
 
+    def is_usable(skill: SkillRecord) -> bool:
+        try:
+            load(skill)
+        except Exception as exc:
+            logger.warning("Building a new tool, because the saved '%s' cannot be used: %s", skill.tool_name, exc)
+            return False
+        return True
+
     def lookup_node(state: OrchestratorState) -> dict:
-        match = None if state["force_new"] else registry.lookup_skill(state["task_description"])
-        # Rebuild rather than reuse a saved tool that today's security gate would refuse.
-        if match is None or not check_tool(match.skill.tool_name, match.skill.source_code).is_valid:
+        match = None
+        if not state["force_new"]:
+            match = registry.lookup_skill(state["task_description"], accept=is_usable)
+        if match is None:
             return {"execution_mode": "cold_start", "attempt": 1}
         return {
             "execution_mode": "warm_start",
@@ -169,21 +199,24 @@ def build_skill_forge_graph(
 
     def register_node(state: OrchestratorState) -> dict:
         bundle = state["bundle"]
-        tool_name = registry.free_name(bundle.tool_name, bundle.description)
-        record = SkillRecord(
-            skill_id=str(uuid.uuid4()),
-            tool_name=tool_name,
-            description=bundle.description,
-            request=state["task_description"],
-            source_code=bundle.tool_code,
-            file_path=f"synthesized_tools/{tool_name}.py",
-            capability_lease=state["audit_result"].capability_lease,
-            approved=False,
-        )
-        try:
-            commit(record)
-        except Exception as exc:
-            return _reject(state, f"The tool passed its tests but could not be registered: {exc}")
+        with _registering:
+            tool_name = registry.free_name(bundle.tool_name, state["task_description"])
+            record = SkillRecord(
+                skill_id=str(uuid.uuid4()),
+                tool_name=tool_name,
+                description=bundle.description,
+                request=state["task_description"],
+                source_code=bundle.tool_code,
+                file_path=f"synthesized_tools/{tool_name}.py",
+                capability_lease=state["audit_result"].capability_lease,
+                function=find_entrypoint(bundle.tool_name, bundle.tool_code),
+            )
+            try:
+                commit(record)
+            except ValueError as exc:  # the tool's own fault, e.g. an argument that is not JSON
+                return _reject(state, f"The tool passed its tests, but an MCP client could not use it: {exc}")
+            except Exception as exc:  # new code cannot fix a full disk or a missing Docker
+                return {"error_feedback": f"The finished tool could not be saved: {exc}", "status": "failed"}
         return {"registered_skill": record, "status": "succeeded", "error_feedback": None}
 
     def fail_node(state: OrchestratorState) -> dict:

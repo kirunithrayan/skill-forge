@@ -1,6 +1,13 @@
 import re
 
-_SEMVER = re.compile(r"(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?", re.ASCII)
+_NUMBER = r"(?:0|[1-9]\d*)"  # no leading zeros
+_PART = rf"(?:{_NUMBER}|\d*[A-Za-z-][0-9A-Za-z-]*)"
+_SEMVER = re.compile(
+    rf"({_NUMBER})\.({_NUMBER})\.({_NUMBER})"
+    rf"(?:-({_PART}(?:\.{_PART})*))?"  # pre-release, e.g. -beta.1
+    r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?",  # build, e.g. +build.5
+    re.ASCII,
+)
 
 
 def _sort_key(version: str) -> tuple:

@@ -12,9 +12,10 @@ def _cells(row: str) -> list[str]:
 def markdown_table_to_json(table: str) -> list[dict[str, str]]:
     """Convert a Markdown table to one dict per row, keyed by the column headers.
 
-    A row that is too short gets empty text in the missing columns.
+    A row that is too short gets empty text in the missing columns. The table ends at the first empty line.
     """
-    rows = [_cells(line) for line in table.splitlines() if line.strip()]
+    table_only = re.split(r"\n[ \t]*\n", table.replace("\r\n", "\n").strip())[0]
+    rows = [_cells(line) for line in table_only.splitlines()]
     if not rows:
         return []
     if len(rows) < 2 or not all(re.fullmatch(r":?-+:?", cell) for cell in rows[1]):
