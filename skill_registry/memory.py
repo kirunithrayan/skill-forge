@@ -29,6 +29,7 @@ from qdrant_client.http.models import (
     Distance,
     FieldCondition,
     Filter,
+    HasIdCondition,
     MatchValue,
     PointStruct,
     VectorParams,
@@ -88,6 +89,7 @@ class SkillRecord(BaseModel):
     tool_name: str
     description: str  # written by the LLM
     request: str = ""  # what the user typed when the tool was built
+    forced: bool = False  # built with "Build a new tool instead": the user says no other tool fits
     source_code: str
     file_path: str
     capability_lease: Literal["pure_compute", "network_read"]
@@ -128,8 +130,9 @@ class SkillRegistry:
         self.storage_path = storage_path
         self.tools_dir = PROJECT_ROOT / tools_dir
         # The dashboard reads skills while a forge writes one from another thread,
-        # and the embedded Qdrant client does no locking of its own.
-        self._lock = threading.RLock()
+        # and the embedded Qdrant client does no locking of its own. Hold it from outside to
+        # do several things with a skill while nobody can replace it.
+        self.lock = threading.RLock()
 
         if self._is_persistent():
             path = PROJECT_ROOT / storage_path
@@ -182,15 +185,18 @@ class SkillRegistry:
             raise ValueError(f"'{record.tool_name}' is not a valid tool name")
         vector = self._skill_vector(record)
 
-        with self._lock:
+        with self.lock:
             if self._is_persistent():
                 write_tool_file(self.tools_dir / f"{record.tool_name}.py", record.source_code)
 
-            self._client.delete(COLLECTION_NAME, points_selector=self._named(record.tool_name))
+            # In this order, so that the old version survives if the new one cannot be saved.
             self._client.upsert(
                 collection_name=COLLECTION_NAME,
                 points=[PointStruct(id=record.skill_id, vector=vector, payload=record.model_dump())],
             )
+            older = self._named(record.tool_name)
+            older.must_not = [HasIdCondition(has_id=[record.skill_id])]
+            self._client.delete(COLLECTION_NAME, points_selector=older)
         return record.skill_id
 
     def _does(self, record: SkillRecord, request: str) -> bool:
@@ -202,12 +208,13 @@ class SkillRegistry:
             logger.info("'%s' is similar but does not fit '%s': %s", record.tool_name, request, reason)
         return reason is None
 
-    def free_name(self, tool_name: str, request: str) -> str:
+    def free_name(self, tool_name: str, request: str, forced: bool = False) -> str:
         """The name to save a newly built tool under.
 
         A tool built for the same request before is replaced, and keeps its name even if the
         LLM chose another one this time, so MCP clients find the new version. If the wanted
-        name belongs to a tool with a different job, the new one becomes tool_name_2.
+        name belongs to a tool with a different job, the new one becomes tool_name_2. `forced`:
+        the user asked for a new tool because the saved ones do not fit, so none has the same job.
         """
         skills = {skill.tool_name: skill for skill in self.list_skills()}
         for skill in skills.values():
@@ -218,7 +225,7 @@ class SkillRegistry:
         names = itertools.chain([tool_name], (f"{tool_name}_{n}" for n in itertools.count(2)))
         for name in names:
             holder = skills.get(name)
-            if holder is None or (
+            if holder is None or not forced and (
                 _cosine_similarity(vector, self._skill_vector(holder)) >= REUSE_THRESHOLD
                 and self._does(holder, request)
             ):
@@ -243,7 +250,7 @@ class SkillRegistry:
                 must=[FieldCondition(key="approved", match=MatchValue(value=True))]
             )
 
-        with self._lock:
+        with self.lock:
             points = self._client.query_points(
                 collection_name=COLLECTION_NAME,
                 query=vector,
@@ -279,11 +286,10 @@ class SkillRegistry:
     def get_skill(self, tool_name: str) -> SkillRecord | None:
         return next((s for s in self.list_skills() if s.tool_name == tool_name), None)
 
-    def approve_skill(self, tool_name: str, skill_id: str | None = None) -> bool:
-        """Mark a skill as approved. With a skill_id: only if it is still that version of it."""
-        with self._lock:
-            skill = self.get_skill(tool_name)
-            if skill is None or skill_id not in (None, skill.skill_id):
+    def approve_skill(self, tool_name: str) -> bool:
+        """Mark a skill as approved."""
+        with self.lock:
+            if self.get_skill(tool_name) is None:
                 return False
             self._client.set_payload(
                 collection_name=COLLECTION_NAME,
@@ -294,7 +300,7 @@ class SkillRegistry:
 
     def _all_points(self, with_vectors: bool = False) -> list:
         points, offset = [], None
-        with self._lock:
+        with self.lock:
             while True:
                 page, offset = self._client.scroll(
                     collection_name=COLLECTION_NAME,
@@ -315,6 +321,7 @@ class SkillRegistry:
             score = _cosine_similarity(vector_a, vector_b)
             if (
                 score >= similarity_threshold
+                and not (a.forced or b.forced)
                 and self._does(a, b.request or b.description)
                 and self._does(b, a.request or a.description)
             ):
@@ -327,7 +334,7 @@ class SkillRegistry:
     def consolidate_bloat(self, similarity_threshold: float = 0.90) -> list[str]:
         """Of tools that do the same job, keep the most used one. Approved tools are never removed."""
         to_remove: dict[str, str] = {}
-        with self._lock:
+        with self.lock:
             for a, b, _ in self._near_duplicates(similarity_threshold):
                 if a.skill_id in to_remove or b.skill_id in to_remove:
                     continue

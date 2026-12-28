@@ -21,6 +21,11 @@ def test_accents_apostrophes_and_numbers():
     ]
 
 
+def test_words_with_combining_marks_stay_whole():
+    assert word_frequency_top_n("தமிழ் மொழி, தமிழ்!", 1) == [{"word": "தமிழ்", "count": 2}]
+    assert word_frequency_top_n("हिन्दी भाषा। हिन्दी", 1) == [{"word": "हिन्दी", "count": 2}]
+
+
 def test_no_words_or_no_results():
     assert word_frequency_top_n("", 5) == []
     assert word_frequency_top_n("... ' ' !", 5) == []

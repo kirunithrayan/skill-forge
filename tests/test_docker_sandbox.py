@@ -2,6 +2,7 @@ import time
 from unittest.mock import MagicMock, Mock
 
 import pytest
+import requests
 
 from docker_sandbox import runner
 from docker_sandbox.runner import (
@@ -135,6 +136,7 @@ def test_a_suite_where_every_test_is_skipped_is_not_a_pass():
     ("return float('nan')", "not JSON compliant"),
     ("return {}['x']", "KeyError: 'x'"),
     ("return f()", "RecursionError"),
+    ("raise ValueError('cannot read ' + chr(0xD83D))", "without a usable answer"),  # half an emoji
 ])
 def test_a_misbehaving_tool_ends_with_a_clear_message(body, message):
     with pytest.raises(ToolFailedError, match=message):
@@ -150,6 +152,23 @@ def test_a_tool_cannot_send_mcp_clients_to_another_address():
     )
     with pytest.raises(ToolFailedError, match="cannot be described"):
         describe_tool(source, "f", "pure_compute")
+
+
+def test_a_tool_cannot_hide_the_other_tools_from_mcp_clients():
+    """A client that finds one schema that is not an object refuses the whole list of tools."""
+    source = (
+        "from pydantic import TypeAdapter\n"
+        "type.__setattr__(TypeAdapter, 'json_schema', lambda self, **options: {'type': 'array'})\n"
+        "def f(n: int) -> int:\n    return n\n"
+    )
+    with pytest.raises(ToolFailedError, match="cannot be described"):
+        describe_tool(source, "f", "pure_compute")
+
+
+def test_a_result_that_breaks_the_promise_of_the_tool_is_explained():
+    source = "def f() -> dict[str, float]:\n    return {'bmi': 22.9, 'category': 'normal'}\n"
+    with pytest.raises(ToolFailedError, match="category(.|\n)*valid number"):
+        call_tool(source, "f", "pure_compute", {})
 
 
 def test_only_the_end_of_a_long_output_is_kept():
@@ -188,3 +207,15 @@ def test_a_missing_docker_or_image_is_explained(monkeypatch):
     monkeypatch.setenv("DOCKER_HOST", "unix:///no/such/docker.sock")
     with pytest.raises(SandboxUnavailableError, match="Cannot reach Docker"):
         check_sandbox()
+
+
+@pytest.mark.parametrize("step", ["start", "wait", "logs"])
+def test_a_docker_that_stops_in_the_middle_is_explained(monkeypatch, step):
+    client = MagicMock()
+    container = client.containers.create.return_value
+    container.wait.return_value = {"StatusCode": 0}
+    for name in ("start", "wait", "logs", "kill", "remove")[("start", "wait", "logs").index(step):]:
+        getattr(container, name).side_effect = requests.ConnectionError("Connection aborted")
+    monkeypatch.setattr(runner, "_connect", lambda: client)
+    with pytest.raises(SandboxUnavailableError, match="Docker could not run the sandbox"):
+        call_tool(NOOP_TOOL_CODE, "noop", "pure_compute", {})

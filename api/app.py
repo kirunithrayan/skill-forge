@@ -110,18 +110,20 @@ def create_app(server: SkillForgeMCPServer | None = None) -> FastAPI:
     @app.post("/api/skills/{tool_name}/approve")
     def approve_skill(tool_name: str, skill_id: str | None = None) -> dict:
         """Approve a skill and make sure it is live. skill_id says which version the human has read."""
-        record = server.registry.get_skill(tool_name)
-        if record is None:
-            raise HTTPException(status_code=404, detail=f"Skill '{tool_name}' not found")
-        try:
-            server.hot_load_skill(record)
-        except Exception as exc:
-            raise HTTPException(status_code=409, detail=f"'{tool_name}' cannot be loaded: {exc}") from exc
-        if not server.registry.approve_skill(tool_name, skill_id or record.skill_id):
-            raise HTTPException(
-                status_code=409,
-                detail=f"'{tool_name}' was rebuilt in the meantime. Read its new code before you approve it.",
-            )
+        with server.registry.lock:  # so that no other version can take its place in between
+            record = server.registry.get_skill(tool_name)
+            if record is None:
+                raise HTTPException(status_code=404, detail=f"Skill '{tool_name}' not found")
+            if skill_id not in (None, record.skill_id):
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"'{tool_name}' was rebuilt in the meantime. Read its new code before you approve it.",
+                )
+            try:
+                server.hot_load_skill(record)
+            except Exception as exc:
+                raise HTTPException(status_code=409, detail=f"'{tool_name}' cannot be loaded: {exc}") from exc
+            server.registry.approve_skill(tool_name)
         return _skill_payload(server, server.registry.get_skill(tool_name))
 
     @app.delete("/api/skills/{tool_name}")

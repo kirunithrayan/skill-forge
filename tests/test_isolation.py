@@ -124,6 +124,16 @@ HONEST_TOOLS = {  # source code, arguments, result
     "cached function": ("from functools import lru_cache\n@lru_cache\ndef f(n: int) -> int:\n    return n + 1\n", {"n": 1}, 2),
     "list without a type, and a print": ("def f() -> list:\n    print('hello')\n    return [1, 'a', None]\n", {}, [1, "a", None]),
     "big number": ("import math\ndef f(n: int) -> int:\n    return math.factorial(n)\n", {"n": 30}, 265252859812191058636308480000000),
+    "a strict model": (
+        "from datetime import date\nfrom pydantic import BaseModel, ConfigDict\n"
+        "class Day(BaseModel):\n    model_config = ConfigDict(strict=True)\n    day: date\n"
+        "def f(day: Day) -> int:\n    return day.day.year\n", {"day": {"day": "2026-12-27"}}, 2026,
+    ),
+    "long text in Tamil": ("def f(s: str) -> str:\n    return s * 1000\n", {"s": "வணக்கம் "}, "வணக்கம் " * 1000),
+    "a Decimal instead of a float": ("from decimal import Decimal\ndef f() -> float:\n    return Decimal('2.68')\n", {}, 2.68),
+    "a model instead of a dict": (
+        "from pydantic import BaseModel\nclass P(BaseModel):\n    a: int\ndef f() -> dict:\n    return P(a=1)\n", {}, {"a": 1},
+    ),
     "nothing": ("def f() -> None:\n    return None\n", {}, None),
 }
 

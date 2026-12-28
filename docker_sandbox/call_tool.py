@@ -16,7 +16,7 @@ import json
 import os
 from typing import Any, Callable, get_type_hints
 
-from pydantic import TypeAdapter
+from pydantic import TypeAdapter, ValidationError
 from pydantic_core import to_jsonable_python
 from typing_extensions import TypedDict
 
@@ -49,9 +49,17 @@ def describe(function: Callable) -> dict:
 
 
 def call(function: Callable, arguments: dict) -> dict:
-    result = TypeAdapter(function).validate_python(arguments)  # checks them, then calls the function
+    # As JSON, because a strict model accepts "2026-12-27" for a date only if it comes from JSON.
+    result = TypeAdapter(function).validate_json(json.dumps(arguments))  # checks them, then calls the function
     if inspect.iscoroutine(result):
         result = asyncio.run(result)
+
+    # Clients refuse a result that is not what the tool promised, so make it fit or say why it doesn't.
+    promised = TypeAdapter(get_type_hints(function, include_extras=True).get("return", Any))
+    try:
+        result = promised.validate_python(result)  # e.g. a Decimal becomes the promised float
+    except ValidationError:  # e.g. a model instead of the promised dict: the same thing once it is JSON
+        result = promised.validate_python(to_jsonable_python(result))
     return {"result": to_jsonable_python(result)}
 
 
@@ -62,7 +70,8 @@ def answer(request: dict) -> bytes:
         data = json.dumps(reply, allow_nan=False, ensure_ascii=False).encode()
         if len(data) > MAX_ANSWER_BYTES:
             raise ValueError(f"the result is too big ({len(data):,} bytes, allowed are {MAX_ANSWER_BYTES:,})")
-        return data
+        # Docker cuts long output into pieces of 16 KB, which would break characters of more than one byte.
+        return json.dumps(reply, allow_nan=False).encode()  # this writes them as \uXXXX
     except BaseException as exc:  # also SystemExit
         # Tools raise ValueError to explain what is wrong with the input. Others need their name: KeyError: 'x'
         text = str(exc) if isinstance(exc, ValueError) else f"{type(exc).__name__}: {exc}"

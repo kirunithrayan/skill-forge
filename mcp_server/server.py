@@ -207,7 +207,8 @@ class SkillForgeMCPServer:
 def _full_description(record: SkillRecord, function: str) -> str:
     """The one-sentence summary plus the main function's docstring, which explains the arguments."""
     main = next(node for node in ast.parse(record.source_code).body if getattr(node, "name", None) == function)
-    return "\n\n".join(filter(None, [record.description, ast.get_docstring(main)]))
+    text = "\n\n".join(filter(None, [record.description, ast.get_docstring(main)]))
+    return text.encode("utf-8", errors="replace").decode()  # half an emoji would crash the MCP server
 
 
 def default_server() -> SkillForgeMCPServer:

@@ -202,12 +202,13 @@ def build_skill_forge_graph(
     def register_node(state: OrchestratorState) -> dict:
         bundle = state["bundle"]
         with _registering:
-            tool_name = registry.free_name(bundle.tool_name, state["task_description"])
+            tool_name = registry.free_name(bundle.tool_name, state["task_description"], state["force_new"])
             record = SkillRecord(
                 skill_id=str(uuid.uuid4()),
                 tool_name=tool_name,
                 description=bundle.description,
                 request=state["task_description"],
+                forced=state["force_new"],
                 source_code=bundle.tool_code,
                 file_path=f"synthesized_tools/{tool_name}.py",
                 capability_lease=state["audit_result"].capability_lease,

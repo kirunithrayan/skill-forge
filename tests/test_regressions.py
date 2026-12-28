@@ -154,6 +154,31 @@ def test_tools_that_do_the_same_job_are_merged_at_the_next_start(registry, serve
     assert server.sync_from_registry() == ["count_letters", "reverse_string"]
 
 
+def test_a_tool_the_user_insisted_on_is_never_merged_or_replaced(registry, monkeypatch):
+    """Whoever clicks "Build a new tool instead" says that the saved tool does not fit."""
+    pretend_docker(monkeypatch)
+    bundle = make_bundle("reverse_text", "def reverse_text(s: str) -> str:\n    return s[::-1]\n", "Reverses a text.")
+    server = SkillForgeMCPServer(registry, Architect(bundle))
+    server.forge("reverse a string")
+    assert server.forge("reverse a text")["execution_mode"] == "warm_start"
+    server.forge("reverse a text", force_new=True)
+    assert server.sync_from_registry() == ["reverse_text", "reverse_text_2"]  # what the next start does
+    assert server.forge("reverse a text")["matched_skill"].tool_name == "reverse_text_2"
+
+
+def test_a_full_disk_does_not_delete_the_old_version(registry, monkeypatch):
+    old = _calc("+")
+    registry.register_skill(old)
+
+    def disk_full(**kwargs):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(registry._client, "upsert", disk_full)
+    with pytest.raises(OSError):
+        registry.register_skill(_calc("-"))
+    assert registry.get_skill("calc").skill_id == old.skill_id
+
+
 # --- Failures that must not spread --------------------------------------------------
 
 
@@ -266,6 +291,47 @@ def test_an_approval_counts_for_the_code_that_was_read(server, registry, monkeyp
     [current] = web.get("/api/skills").json()
     assert current["approved"] is False
     assert web.post("/api/skills/calc/approve", params={"skill_id": current["skill_id"]}).json()["approved"] is True
+
+
+def test_half_an_emoji_in_a_docstring_reaches_no_client(server, monkeypatch):
+    """It cannot be sent as UTF-8, so the MCP server would end with an error."""
+    pretend_docker(monkeypatch)
+    source = 'def smile() -> str:\n    """Return \\ud83d"""\n    return "x"\n'
+    server.hot_load_skill(make_record("smile", source))
+
+    async def description() -> str:
+        async with Client(server.mcp) as client:
+            return next(tool.description for tool in await client.list_tools() if tool.name == "smile")
+
+    assert asyncio.run(description()).encode().endswith(b"Return ?")
+
+
+def test_a_refused_approval_does_not_put_the_tool_online(server, registry, monkeypatch):
+    pretend_docker(monkeypatch)
+    server.commit_skill(_calc("+"))
+    server.unload_skill("calc")
+    answer = TestClient(create_app(server)).post("/api/skills/calc/approve", params={"skill_id": "an older version"})
+    assert answer.status_code == 409
+    assert not server.is_live("calc")
+
+
+def test_a_rebuild_has_to_wait_until_the_approval_is_done(server, registry, monkeypatch):
+    pretend_docker(monkeypatch)
+    server.commit_skill(_calc("+"))
+    new = _calc("-")
+    rebuild = threading.Thread(target=server.commit_skill, args=(new,))
+    load = server.hot_load_skill
+
+    def load_while_somebody_rebuilds(record):
+        rebuild.start()
+        rebuild.join(timeout=0.5)  # must not get in between
+        return load(record)
+
+    monkeypatch.setattr(server, "hot_load_skill", load_while_somebody_rebuilds)
+    TestClient(create_app(server)).post("/api/skills/calc/approve")
+    rebuild.join(timeout=10)
+    assert server._live["calc"].skill_id == registry.get_skill("calc").skill_id == new.skill_id
+    assert registry.get_skill("calc").approved is False  # nobody has read the new version
 
 
 def test_a_tool_that_cannot_be_loaded_cannot_be_approved(server, registry):

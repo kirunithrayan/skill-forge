@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 import docker
+import requests
 from docker.errors import APIError, DockerException, ImageNotFound
 from docker.types import LogConfig
 from pydantic import BaseModel
@@ -45,6 +46,10 @@ ORPHAN_AGE_SEC = 600
 
 # pytest prints failures and the summary last, so the end is the useful part.
 MAX_OUTPUT_CHARS = 6000
+
+
+# What the Docker client raises. The second one: Docker was stopped while we were talking to it.
+DOCKER_ERRORS = (DockerException, requests.RequestException)
 
 
 class SandboxUnavailableError(RuntimeError):
@@ -148,7 +153,7 @@ def _run_container(files: dict[str, str], command: list[str], capability_lease: 
             )
         except ImageNotFound as exc:
             raise _image_missing() from exc
-        except DockerException as exc:
+        except DOCKER_ERRORS as exc:
             raise SandboxUnavailableError(f"Docker could not create the sandbox: {exc}") from exc
 
         try:
@@ -159,14 +164,15 @@ def _run_container(files: dict[str, str], command: list[str], capability_lease: 
             except Exception:  # requests raises different errors for a timeout
                 exit_code = -1
                 timed_out = True
-                with suppress(APIError):  # it may have ended by itself just now
+                with suppress(*DOCKER_ERRORS):  # it may have ended by itself just now
                     container.kill()
             stdout = container.logs(stdout=True, stderr=False).decode(errors="replace")
             stderr = container.logs(stdout=False, stderr=True).decode(errors="replace")
-        except DockerException as exc:
+        except DOCKER_ERRORS as exc:
             raise SandboxUnavailableError(f"Docker could not run the sandbox: {exc}") from exc
         finally:
-            container.remove(force=True)
+            with suppress(*DOCKER_ERRORS):  # whatever is left is removed later as an orphan
+                container.remove(force=True)
 
         return ContainerRun(exit_code, timed_out, stdout, stderr, time.monotonic() - start)
 
@@ -218,6 +224,7 @@ def _ask_tool(tool_code: str, capability_lease: str, timeout_sec: int, request: 
         raise ToolFailedError("it was stopped, most likely because it used more than 256 MB of memory")
     try:
         answer = json.loads(run.stdout)
+        json.dumps(answer, ensure_ascii=False).encode()  # fails for half an emoji, which would crash the MCP server
     except (ValueError, RecursionError):
         answer = None
     if isinstance(answer, dict) and "error" in answer:
@@ -235,8 +242,12 @@ def describe_tool(
     answer = _ask_tool(tool_code, capability_lease, timeout_sec, request, {"parameters", "output_schema"})
     schemas = answer["parameters"], answer["output_schema"]
     # Whatever leaves the sandbox was written by the tool. A schema that refers to an
-    # address outside of itself would make an MCP client open that address.
-    if not all(isinstance(schema, dict) for schema in schemas) or re.search(r'"\$ref": "(?!#)', json.dumps(schemas)):
+    # address outside of itself would make an MCP client open that address, and a client
+    # that finds one schema of another type refuses the whole list of tools.
+    if (
+        not all(isinstance(schema, dict) and schema.get("type") == "object" for schema in schemas)
+        or re.search(r'"\$ref": "(?!#)', json.dumps(schemas))
+    ):
         raise ToolFailedError("its arguments or its result cannot be described to an MCP client")
     return schemas
 
